@@ -111,8 +111,10 @@ jobs:
           $zipName = "$package.zip"
           $hashName = "$zipName.sha256"
           $manifestName = "$package.manifest.json"
-          $componentNames = @('app', 'runtime', 'engine') | ForEach-Object { "$package-$_.zip" }
-          $expected = @($zipName, $hashName) + $componentNames + $manifestName
+          # Tags built before split updates produce only the full package and its checksum.
+          $split = Test-Path (Join-Path 'dist' $manifestName)
+          $componentNames = if ($split) { @('app', 'runtime', 'engine') | ForEach-Object { "$package-$_.zip" } } else { @() }
+          $expected = @($zipName, $hashName) + $componentNames + $(if ($split) { @($manifestName) } else { @() })
           $built = @(Get-ChildItem dist -File | Where-Object { $_.Name -like '*.zip' -or $_.Name -like '*.sha256' -or $_.Name -like '*.json' })
           if ($built.Count -ne $expected.Count -or @($expected | Where-Object { !(Test-Path (Join-Path 'dist' $_)) }).Count) { throw 'Unexpected release asset names.' }
           $assets = @($expected | ForEach-Object { (Resolve-Path (Join-Path 'dist' $_)).Path })
@@ -188,7 +190,7 @@ jobs:
             # have exactly the files of a published manifest, and a manifest describing the rebuild is added
             # only after every published component turned out identical to the rebuild.
             $missingComponents = @($componentNames | Where-Object { $_ -notin $existing })
-            if ($manifestName -in $existing) {
+            if ($split -and $manifestName -in $existing) {
               if ($missingComponents.Count) {
                 gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern $manifestName --dir $tempDir
                 if ($LASTEXITCODE -ne 0) { throw 'Could not download the published update manifest.' }
@@ -199,7 +201,7 @@ jobs:
                   }
                 }
               }
-            } else {
+            } elseif ($split) {
               foreach ($name in @($componentNames | Where-Object { $_ -in $existing })) {
                 gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern $name --dir $tempDir
                 if ($LASTEXITCODE -ne 0) { throw 'Could not download a published update component.' }
@@ -214,7 +216,7 @@ jobs:
               gh release upload $tag @missing --repo $env:GITHUB_REPOSITORY
               if ($LASTEXITCODE -ne 0) { throw 'Missing release asset upload failed.' }
             }
-            if ($manifestName -notin $existing) {
+            if ($split -and $manifestName -notin $existing) {
               gh release upload $tag (Join-Path 'dist' $manifestName) --repo $env:GITHUB_REPOSITORY
               if ($LASTEXITCODE -ne 0) { throw 'Missing release asset upload failed.' }
             }

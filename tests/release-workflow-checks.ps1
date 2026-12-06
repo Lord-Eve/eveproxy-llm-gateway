@@ -74,7 +74,8 @@ function Invoke-Scenario {
         [string]$DownloadChecksum = $localChecksum,
         [string]$Tag = 'v0.4.1',
         [string]$PublishedManifest = '',
-        [bool]$PublishedComponentDiffers = $false
+        [bool]$PublishedComponentDiffers = $false,
+        [bool]$SplitBuild = $true
     )
     $tempRoot = Join-Path ([IO.Path]::GetTempPath()) ('release-check-' + [Guid]::NewGuid().ToString('N'))
     New-Item $tempRoot -ItemType Directory | Out-Null
@@ -103,6 +104,7 @@ function Invoke-Scenario {
         }
         $localManifest = $manifest | ConvertTo-Json -Depth 5
         [IO.File]::WriteAllText((Join-Path $tempRoot "dist/$manifestName"), $localManifest)
+        if (!$SplitBuild) { Remove-Item (Join-Path $tempRoot "dist/$package-*.zip"), (Join-Path $tempRoot "dist/$manifestName") }
         if (!$PublishedManifest) { $PublishedManifest = $localManifest }
         $uploadCalls = [Collections.Generic.List[object]]::new()
         $httpCalls = [Collections.Generic.List[string]]::new()
@@ -222,6 +224,12 @@ Invoke-Scenario 'Published component equal to the rebuild lets the manifest foll
 Invoke-Scenario 'Published component that differs from the rebuild blocks the manifest' $publishScript @((New-Release @($zipName, $hashName, "$package-app.zip"))) {
     Assert ($uploaded.Count -eq 0) 'A manifest describing the rebuild was published over a different component.'
 } -PublishedComponentDiffers $true -ExpectedError 'differs from the rebuild'
+Invoke-Scenario 'A tag built before split updates publishes only the full package' $publishScript @((New-Release @($zipName))) {
+    Assert ($uploaded.Count -eq 1 -and $uploaded.ContainsKey($hashName)) 'Only the missing checksum of a pre-split tag should be uploaded.'
+} -SplitBuild $false
+Invoke-Scenario 'A complete pre-split release is left untouched' $publishScript @((New-Release @($zipName, $hashName))) {
+    Assert ($ghCalls.Count -eq 0) 'A complete pre-split release was changed.'
+} -SplitBuild $false
 Invoke-Scenario 'Missing checksum is derived from the original published ZIP' $publishScript @((New-Release (@($zipName) + $splitNames))) {
     Assert ($uploaded.Count -eq 1 -and $uploaded.ContainsKey($hashName)) 'Only the missing checksum should be uploaded.'
     Assert ([Text.Encoding]::UTF8.GetString($uploaded[$hashName]) -ceq $remoteChecksum) 'Checksum describes the rebuild instead of the published ZIP.'
@@ -242,5 +250,5 @@ Invoke-Scenario 'Empty existing asset is preserved for review' $publishScript @(
 Invoke-Scenario 'Publish permission error cannot create a new release' $publishScript @(403) {
     Assert ($ghCalls.Count -eq 0) 'API permission error reached a mutation.'
 } -ExpectedError 'HTTP 403'
-Write-Host 'PASS: 27 release workflow scenarios (mock GitHub only; no real assets or credentials)'
+Write-Host 'PASS: 29 release workflow scenarios (mock GitHub only; no real assets or credentials)'
 $global:LASTEXITCODE = 0
