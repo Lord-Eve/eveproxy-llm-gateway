@@ -13,6 +13,16 @@ public static class ServiceVisuals
         : running ? (ready ? ServiceVisual.Running : ServiceVisual.Starting)
         : failed ? ServiceVisual.Error
         : ServiceVisual.Stopped;
+
+    // Resource prefix of the status pill (and status bar): green only while running with every account healthy,
+    // amber while running with account trouble or between states, rose after a failed start (§4.3).
+    public static string Tone(ServiceVisual visual, bool accountsHealthy) => visual switch
+    {
+        ServiceVisual.Running => accountsHealthy ? "EpOk" : "EpBusy",
+        ServiceVisual.Starting or ServiceVisual.Stopping => "EpBusy",
+        ServiceVisual.Error => "EpErr",
+        _ => "EpIdle"
+    };
 }
 
 // The engine only reports running totals every poll; this turns them into "requests since the last poll".
@@ -23,6 +33,8 @@ public sealed class RequestPulseTracker
     public void Reset() => total = failed = 0;
 
     // A total that went backwards means the counters restarted, so it becomes the new baseline without a pulse.
+    // The gateways count a request when it arrives and its failure when it ends, so a failure can land a poll after
+    // its request: it still gets a pulse of its own, so Requests is never below Failures.
     public (int Requests, int Failures) Observe(long totalNow, long failedNow)
     {
         if (totalNow < total || failedNow < failed)
@@ -32,6 +44,6 @@ public sealed class RequestPulseTracker
         }
         long requests = totalNow - total, failures = failedNow - failed;
         total = totalNow; failed = failedNow;
-        return ((int)Math.Min(requests, int.MaxValue), (int)Math.Min(failures, int.MaxValue));
+        return ((int)Math.Min(Math.Max(requests, failures), int.MaxValue), (int)Math.Min(failures, int.MaxValue));
     }
 }

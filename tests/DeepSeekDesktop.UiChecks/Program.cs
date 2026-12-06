@@ -255,6 +255,14 @@ internal static class Program
             loop.Stop();
             Check(!loop.IsWanted && !loop.IsRunning && target.Opacity == 1, "Stopping a loop must return to the still frame.");
             Check(typeof(MainWindow).GetProperty("Motion", flags)!.GetValue(window) is MotionHost, "The window must own a motion host.");
+            // The process-wide event must not hold the host (this window is never shown, so it never closes), yet a
+            // change to the animation setting must still reach it.
+            var systemChanged = (System.ComponentModel.PropertyChangedEventHandler?)typeof(SystemParameters)
+                .GetField(nameof(SystemParameters.StaticPropertyChanged), BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null);
+            Check(systemChanged?.GetInvocationList().All(handler => handler.Target is not MotionHost) != false, "Motion hosts must listen to system settings weakly.");
+            Simulate(true, false, !SystemParameters.ClientAreaAnimation);
+            systemChanged?.Invoke(null, new System.ComponentModel.PropertyChangedEventArgs(nameof(SystemParameters.ClientAreaAnimation)));
+            Check(host.AnimationsEnabled == SystemParameters.ClientAreaAnimation, "A motion host must follow the Windows animation setting.");
         }
         {
             // A custom channel order shows in the list, and choosing a row picks its channel rather than the default one at that index.

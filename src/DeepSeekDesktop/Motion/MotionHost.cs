@@ -23,8 +23,10 @@ public sealed class MotionHost
         AnimationsEnabled = SystemParameters.ClientAreaAnimation;
         window.IsVisibleChanged += (_, e) => { visible = (bool)e.NewValue; Refresh(); };
         window.StateChanged += (_, _) => { minimized = window.WindowState == WindowState.Minimized; Refresh(); };
-        SystemParameters.StaticPropertyChanged += SystemParameterChanged;
-        window.Closed += (_, _) => SystemParameters.StaticPropertyChanged -= SystemParameterChanged;
+        // The process-wide event holds only a small relay with a weak reference, so a window that is never shown (and
+        // so never closes) does not keep the host, its loops and their elements alive.
+        var listener = new SystemSettingListener(this);
+        window.Closed += (_, _) => listener.Detach();
     }
 
     // Visible, not minimized and allowed to animate.
@@ -49,11 +51,32 @@ public sealed class MotionHost
         Refresh();
     }
 
-    private void SystemParameterChanged(object? sender, PropertyChangedEventArgs e)
+    private void SystemParameterChanged(PropertyChangedEventArgs e)
     {
         if (e.PropertyName is not (null or "" or nameof(SystemParameters.ClientAreaAnimation))) return;
         AnimationsEnabled = SystemParameters.ClientAreaAnimation;
         Refresh();
+    }
+
+    // SystemParameters is a static class, so WeakEventManager<,> cannot name it; this relay does the same job and
+    // unsubscribes itself once its host is gone.
+    private sealed class SystemSettingListener
+    {
+        private readonly WeakReference<MotionHost> host;
+
+        public SystemSettingListener(MotionHost host)
+        {
+            this.host = new WeakReference<MotionHost>(host);
+            SystemParameters.StaticPropertyChanged += Changed;
+        }
+
+        public void Detach() => SystemParameters.StaticPropertyChanged -= Changed;
+
+        private void Changed(object? sender, PropertyChangedEventArgs e)
+        {
+            if (host.TryGetTarget(out var target)) target.SystemParameterChanged(e);
+            else Detach();
+        }
     }
 
     private void Refresh()

@@ -382,12 +382,21 @@ Check(ServiceVisuals.Of(stopping: false, starting: false, running: true, ready: 
 Check(ServiceVisuals.Of(stopping: true, starting: true, running: true, ready: true, failed: false) == ServiceVisual.Stopping, "A stop in progress must win over every other state.");
 Check(ServiceVisuals.Of(stopping: false, starting: false, running: false, ready: false, failed: true) == ServiceVisual.Error, "A failed start must show as an error.");
 Check(ServiceVisuals.Of(stopping: false, starting: true, running: false, ready: false, failed: true) == ServiceVisual.Starting, "Retrying after a failure must show as starting.");
+Check(ServiceVisuals.Tone(ServiceVisual.Running, accountsHealthy: true) == "EpOk" && ServiceVisuals.Tone(ServiceVisual.Running, accountsHealthy: false) == "EpBusy",
+    "Only a running service with healthy accounts may show green.");
+Check(ServiceVisuals.Tone(ServiceVisuals.Of(stopping: true, starting: false, running: true, ready: true, failed: false), accountsHealthy: true) == "EpBusy",
+    "Stopping a healthy service must turn the pill amber, not keep it green.");
+Check(ServiceVisuals.Tone(ServiceVisuals.Of(stopping: false, starting: false, running: true, ready: false, failed: true), accountsHealthy: false) == "EpBusy",
+    "An engine that is still initializing must show amber, even after an earlier failure.");
+Check(ServiceVisuals.Tone(ServiceVisual.Error, accountsHealthy: false) == "EpErr" && ServiceVisuals.Tone(ServiceVisual.Stopped, accountsHealthy: true) == "EpIdle",
+    "A failed start must show rose and a stopped service grey.");
 
 // Request pulses: the change in the engine's running totals between two polls.
 var pulses = new RequestPulseTracker();
 Check(pulses.Observe(0, 0) == (0, 0), "No requests must mean no pulse.");
 Check(pulses.Observe(3, 0) == (3, 0) && pulses.Observe(3, 0) == (0, 0), "Each poll must report only the requests since the previous poll.");
 Check(pulses.Observe(9, 1) == (6, 1), "Failures must be reported with the requests that include them.");
+Check(pulses.Observe(10, 1) == (1, 0) && pulses.Observe(10, 2) == (1, 1), "A failure that ends a poll after its request must still get its own pulse.");
 Check(pulses.Observe(2, 0) == (0, 0) && pulses.Observe(4, 1) == (2, 1), "Counters that restart must rebase without a pulse.");
 pulses.Reset();
 Check(pulses.Observe(1, 0) == (1, 0), "A new service session must count from zero.");
