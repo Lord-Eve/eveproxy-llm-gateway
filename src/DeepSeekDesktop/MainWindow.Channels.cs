@@ -124,7 +124,7 @@ public partial class MainWindow
         };
         Storyboard.SetTarget(blink, dot);
         Storyboard.SetTargetProperty(blink, new PropertyPath(OpacityProperty));
-        liveDotLoop = Motion.Register(new Storyboard { Children = { blink } }, dot);
+        liveDotLoop = Motion.Register(new Storyboard { Children = { blink } }, dot, frameRate: 15);
         liveDotLoop.Hold(!StageShown);
         liveDotLoop.Play();
     }

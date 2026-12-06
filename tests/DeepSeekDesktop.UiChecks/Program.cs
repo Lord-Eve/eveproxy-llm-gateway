@@ -30,6 +30,13 @@ internal static class Program
         root.Measure(new Size(1080, 740));
         root.Arrange(new Rect(0, 0, 1080, 740));
         root.UpdateLayout();
+        if (args.Length == 1 && args[0] == "--perf")
+        {
+            // CPU use of a shown window with a running local gateway (§9); opens a real window for about a minute.
+            MeasurePerformance(app, window);
+            app.Shutdown();
+            return;
+        }
         if (args.Length >= 2 && args[0] == "--states")
         {
             // Screenshots of every service state for review (no checks): --states <directory> [--dark].
@@ -288,6 +295,39 @@ internal static class Program
             foreach (var method in new[] { "LoadSettings", "LoadAccounts", "ResetAccount" }) typeof(MainWindow).GetMethod(method, flags)!.Invoke(window, null);
         }
         {
+            // The background silk (§8) drifts from the start, at 5 frames a second, and like every loop waits for a visible window.
+            var windowMotion = (MotionHost)typeof(MainWindow).GetProperty("Motion", flags)!.GetValue(window)!;
+            var silk = windowMotion.Loops.Where(l => l.FrameRate == 5).ToArray();
+            Check(silk.Length == 2 && silk.All(l => l.IsWanted && !l.IsRunning) && window.UseLayoutRounding, "Both silk spots must be wanted at 5 fps and wait while the window is hidden; layout must round to whole pixels.");
+            // Each token is the whole there-and-back period, so one leg of the alternating drift takes half of it.
+            var silkLegs = silk.Select(l => ((System.Windows.Media.Animation.Storyboard)typeof(MotionLoop).GetField("storyboard", flags)!.GetValue(l)!).Children[0].Duration.TimeSpan.TotalSeconds).OrderBy(s => s).ToArray();
+            Check(silkLegs.SequenceEqual(new[] { 20.0, 28.0 }), "The silk must take 40 s and 56 s for a full drift there and back.");
+            // The stage keeps the factor it measured with: rounded to whole pixels, its fixed-width child is never clipped.
+            foreach (double viewport in new[] { 300.0, 376.0, 400.3, 473.6, 501.7, 560.0, 591.4 })
+            {
+                var cell = new Border { Width = 380, Height = 592 };
+                var scaler = new StageScaler { Child = cell, ViewportHeight = viewport, UseLayoutRounding = true };
+                scaler.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                scaler.Arrange(new Rect(scaler.DesiredSize));
+                Check(System.Windows.Controls.Primitives.LayoutInformation.GetLayoutClip(cell) == null && scaler.Scale >= scaler.MinScale && scaler.Scale <= 1,
+                    $"A {viewport} px viewport must scale the stage without clipping it.");
+            }
+            // The guide expander keeps CardExpander but has its own header: the chevron turns and the body opens with IsExpanded.
+            var guide = (Wpf.Ui.Controls.CardExpander)window.FindName("GuideExpander");
+            pages.SelectedIndex = 0;
+            root.Measure(new Size(1080, 740)); root.Arrange(new Rect(0, 0, 1080, 740)); root.UpdateLayout();
+            var expandSite = (FrameworkElement)guide.Template.FindName("ExpandSite", guide);
+            var headerToggle = (System.Windows.Controls.Primitives.ToggleButton)guide.Template.FindName("HeaderToggle", guide);
+            Check(expandSite.Visibility == Visibility.Collapsed && System.Windows.Automation.AutomationProperties.GetName(headerToggle) == "凭据获取方式与协议边界" && guide.Template.FindName("Chevron", guide) is System.Windows.Shapes.Path,
+                "The guide must start folded, with a named header and a chevron.");
+            var chevron = (FrameworkElement)guide.Template.FindName("Chevron", guide);
+            Check(guide.ActualWidth - chevron.TranslatePoint(new Point(chevron.ActualWidth, 0), guide).X < 24, "The chevron must sit at the right end of the guide header.");
+            headerToggle.IsChecked = true;
+            Check(guide.IsExpanded && expandSite.Visibility == Visibility.Visible, "Clicking the guide header must open it.");
+            guide.IsExpanded = false;
+            Check(headerToggle.IsChecked == false && expandSite.Visibility == Visibility.Collapsed, "Folding the guide must close it and release the header.");
+            Check((int)typeof(MainWindow).GetMethod("ShowCopyButtonFeedback", flags)!.GetParameters()[1].DefaultValue! == 1300, "Copy feedback must last 1.3 s (§8).");
+
             // Counters moved from the top bar into the core card, with bars for each count's share (§3, §5.2).
             var showCounts = typeof(MainWindow).GetMethod("ShowCounts", flags)!;
             double Bar(string name) => ((ScaleTransform)((FrameworkElement)window.FindName(name)).RenderTransform).ScaleX;
@@ -723,8 +763,8 @@ internal static class Program
                 pages.SelectedIndex = 0;
                 root.Measure(new Size(1080, 740)); root.Arrange(new Rect(0, 0, 1080, 740)); root.UpdateLayout();
                 Check(((TrackedText)window.FindName("CoreStateLabel")).Text == "CORE · ONLINE" && ((UIElement)window.FindName("OrbOff")).Opacity == 0
-                    && ((UIElement)window.FindName("CoreHalo")).Opacity == 1 && motion.Loops.Count(l => l.IsWanted) == 4,
-                    "A running service must light the orb and want its breathing, ring, scope and status-light loops.");
+                    && ((UIElement)window.FindName("CoreHalo")).Opacity == 1 && motion.Loops.Count(l => l.IsWanted) == 6,
+                    "A running service must light the orb and want its breathing, ring, scope and status-light loops besides the background silk.");
                 // The list while running (§5.3): the active row is live, the others dim, and the badge and hint say why.
                 var live = providerList.Items.Cast<ProviderChannelItem>().Single(i => i.IsActive);
                 var liveRow = (FrameworkElement)providerList.ItemContainerGenerator.ContainerFromItem(live);
@@ -762,8 +802,10 @@ internal static class Program
                 // On another page the core card and the list are not shown: their loops and the dots rest until the page returns.
                 pages.SelectedIndex = 1;
                 typeof(MainWindow).GetMethod("RequestPulse", flags)!.Invoke(window, new object[] { 3, 0 });
-                Check(motion.Loops.Where(l => l.IsWanted).All(l => l.IsHeld && !l.IsRunning) && dots.All(d => !d.HasAnimatedProperties),
-                    "Loops and request dots on the first page must rest while another page is shown.");
+                // The silk (5 frames a second) belongs to the whole window and keeps drifting.
+                Check(motion.Loops.Where(l => l.IsWanted && l.FrameRate != 5).All(l => l.IsHeld && !l.IsRunning) && dots.All(d => !d.HasAnimatedProperties)
+                    && motion.Loops.Where(l => l.FrameRate == 5).All(l => !l.IsHeld && l.IsRunning),
+                    "Loops and request dots on the first page must rest while another page is shown, the window's silk must not.");
                 pages.SelectedIndex = 0;
                 Check(motion.Loops.Where(l => l.IsWanted).All(l => !l.IsHeld && l.IsRunning), "Returning to the first page must resume its loops.");
                 simulate.Invoke(motion, new object[] { false, false, SystemParameters.ClientAreaAnimation });
@@ -796,8 +838,8 @@ internal static class Program
                 setPressed.Invoke(orb, new object[] { false });
                 typeof(MainWindow).GetMethod("CoreOrb_Click", flags)!.Invoke(window, new object[] { orb, new RoutedEventArgs() });
                 Check(ServiceStateOf() == ServiceVisual.Stopped, "Releasing a completed long press must not restart the service.");
-                Check(((TrackedText)window.FindName("CoreStateLabel")).Text == "CORE · OFFLINE" && ((UIElement)window.FindName("OrbOff")).Opacity == 1 && motion.Loops.All(l => !l.IsWanted),
-                    "A stopped service must grey the orb and stop every loop.");
+                Check(((TrackedText)window.FindName("CoreStateLabel")).Text == "CORE · OFFLINE" && ((UIElement)window.FindName("OrbOff")).Opacity == 1 && motion.Loops.Count(l => l.IsWanted) == 2 && motion.Loops.Where(l => l.IsWanted).All(l => l.FrameRate == 5),
+                    "A stopped service must grey the orb and stop every loop but the slow background silk.");
             }
             Check(SavedDesired() == false && ((TextBlock)window.FindName("ServiceStatus")).Text == "已停止", "Stopping the service must be remembered.");
             Check(ServiceStateOf() == ServiceVisual.Stopped && VisualStateName() == "ServiceStopped", "A stopped service must switch the window back to its stopped state.");
@@ -820,6 +862,72 @@ internal static class Program
         app.Shutdown();
     }
 
+    // Idle CPU of the shown window, stopped and with a running fixture Grok gateway (no upstream), then minimized and
+    // hidden to the tray, where every loop must pause (§9: visible and running ≤ 3%).
+    private static void MeasurePerformance(App app, MainWindow window)
+    {
+        var flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext());
+        void PumpFor(TimeSpan span)
+        {
+            var frame = new System.Windows.Threading.DispatcherFrame();
+            var stop = new System.Windows.Threading.DispatcherTimer { Interval = span };
+            stop.Tick += (_, _) => { stop.Stop(); frame.Continue = false; };
+            stop.Start();
+            System.Windows.Threading.Dispatcher.PushFrame(frame);
+        }
+        void Pump(Task task)
+        {
+            var frame = new System.Windows.Threading.DispatcherFrame();
+            task.ContinueWith(_ => frame.Continue = false, TaskScheduler.Default);
+            System.Windows.Threading.Dispatcher.PushFrame(frame);
+            task.GetAwaiter().GetResult();
+        }
+        void Measure(string label)
+        {
+            var process = Process.GetCurrentProcess();
+            process.Refresh();
+            var before = process.TotalProcessorTime;
+            var clock = Stopwatch.StartNew();
+            PumpFor(TimeSpan.FromSeconds(15));
+            process.Refresh();
+            double core = (process.TotalProcessorTime - before).TotalMilliseconds / clock.Elapsed.TotalMilliseconds * 100;
+            Console.WriteLine($"PERF {label}: {core / Environment.ProcessorCount:0.00}% of the machine ({core:0.0}% of one core, {Environment.ProcessorCount} logical cores)");
+        }
+        // The window's own startup (tray icon, settings from disk) is skipped; it polls the engine like the real program.
+        typeof(MainWindow).GetField("initializeStarted", flags)!.SetValue(window, true);
+        int port; { var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0); probe.Start(); port = ((System.Net.IPEndPoint)probe.LocalEndpoint).Port; probe.Stop(); }
+        typeof(MainWindow).GetField("settings", flags)!.SetValue(window, new Settings
+        {
+            Provider = Providers.Grok, Port = port,
+            Accounts = [new Account { Provider = Providers.Grok, Name = "Grok fixture", AccessToken = "fixture-access-only", RefreshToken = "fixture-refresh-only", TokenExpiresAt = DateTimeOffset.UtcNow.AddDays(1).ToUnixTimeSeconds() }]
+        });
+        foreach (var method in new[] { "ApplyCurrentTheme", "LoadSettings", "LoadAccounts", "ResetAccount", "UpdateState" }) typeof(MainWindow).GetMethod(method, flags)!.Invoke(window, null);
+        ((System.Windows.Threading.DispatcherTimer)typeof(MainWindow).GetField("timer", flags)!.GetValue(window)!).Start();
+        window.Width = 1080; window.Height = 740;
+        window.Show();
+        PumpFor(TimeSpan.FromSeconds(6));
+        typeof(MainWindow).GetMethod("SelectPage", flags)!.Invoke(window, new object[] { 0 });
+        Measure("shown, service stopped");
+        Pump((Task)typeof(MainWindow).GetMethod("StartServiceAsync", flags)!.Invoke(window, new object[] { false })!);
+        PumpFor(TimeSpan.FromSeconds(3));
+        Measure("shown, service running and idle");
+        // The same with Windows animations off: the difference is what the motion itself costs.
+        var motion = (MotionHost)typeof(MainWindow).GetProperty("Motion", flags)!.GetValue(window)!;
+        var simulate = typeof(MotionHost).GetMethod("Simulate", flags)!;
+        simulate.Invoke(motion, new object[] { true, false, false });
+        PumpFor(TimeSpan.FromSeconds(2));
+        Measure("shown, service running, animations off");
+        simulate.Invoke(motion, new object[] { true, false, SystemParameters.ClientAreaAnimation });
+        window.WindowState = WindowState.Minimized;
+        PumpFor(TimeSpan.FromSeconds(2));
+        Measure("minimized, service running");
+        window.WindowState = WindowState.Normal;
+        window.Hide();
+        PumpFor(TimeSpan.FromSeconds(2));
+        Measure("hidden to the tray, service running");
+        Pump((Task)typeof(MainWindow).GetMethod("StopServiceAsync", flags)!.Invoke(window, null)!);
+    }
     // Renders the window in each service state with fictitious accounts. Starting, stopping and failure are set
     // through the window's own fields; running is real: a local Grok gateway with an unexpired fixture token,
     // which never contacts upstream. The counters shown while running are fixture numbers.
@@ -828,23 +936,30 @@ internal static class Program
         var flags = BindingFlags.Instance | BindingFlags.NonPublic;
         void Call(string method, params object[] parameters) => typeof(MainWindow).GetMethod(method, flags)!.Invoke(window, parameters);
         void Set(string field, object? value) => typeof(MainWindow).GetField(field, flags)!.SetValue(window, value);
-        void Render(string name, double width = 1080, double height = 740)
+        void Render(string name, double width = 1080, double height = 740, double dpi = 96)
         {
             ((Panel)root).Background = window.Background;
-            for (int pass = 0; pass < 2; pass++)
+            // At 150% and 200% the tree itself must see that DPI, so layout rounding and text use the real pixel grid
+            // rather than 96-DPI pixels scaled up afterwards.
+            VisualTreeHelper.SetRootDpi(root, new DpiScale(dpi / 96, dpi / 96));
+            try
             {
-                foreach (var element in Descendants(root).OfType<UIElement>()) element.InvalidateMeasure();
-                root.InvalidateMeasure();
-                root.Measure(new Size(width, height));
-                root.Arrange(new Rect(0, 0, width, height));
-                root.UpdateLayout();
+                for (int pass = 0; pass < 2; pass++)
+                {
+                    foreach (var element in Descendants(root).OfType<UIElement>()) element.InvalidateMeasure();
+                    root.InvalidateMeasure();
+                    root.Measure(new Size(width, height));
+                    root.Arrange(new Rect(0, 0, width, height));
+                    root.UpdateLayout();
+                }
+                var bitmap = new RenderTargetBitmap((int)(width * dpi / 96), (int)(height * dpi / 96), dpi, dpi, PixelFormats.Pbgra32);
+                bitmap.Render(root);
+                var encoder = new PngBitmapEncoder();
+                encoder.Frames.Add(BitmapFrame.Create(bitmap));
+                using var file = File.Create(Path.Combine(directory, name));
+                encoder.Save(file);
             }
-            var bitmap = new RenderTargetBitmap((int)width, (int)height, 96, 96, PixelFormats.Pbgra32);
-            bitmap.Render(root);
-            var encoder = new PngBitmapEncoder();
-            encoder.Frames.Add(BitmapFrame.Create(bitmap));
-            using var file = File.Create(Path.Combine(directory, name));
-            encoder.Save(file);
+            finally { if (dpi != 96) VisualTreeHelper.SetRootDpi(root, new DpiScale(1, 1)); }
         }
         void Pump(Task task)
         {
@@ -876,6 +991,9 @@ internal static class Program
         Call("ApplyCurrentTheme");
         foreach (var method in new[] { "LoadSettings", "LoadAccounts", "ResetAccount", "UpdateState" }) Call(method);
         Render("1-stopped.png");
+        // Windows display scaling 150% and 200%: the same layout rasterised at 144 and 192 DPI.
+        Render("8-stopped-150pct.png", dpi: 144);
+        Render("9-stopped-200pct.png", dpi: 192);
         Set("busy", true); Call("UpdateState");
         Render("2-starting.png");
         Set("busy", false);
@@ -886,10 +1004,6 @@ internal static class Program
         demo.Provider = Providers.Grok;
         foreach (var method in new[] { "LoadSettings", "LoadAccounts", "ResetAccount" }) Call(method);
         Pump((Task)typeof(MainWindow).GetMethod("StartServiceAsync", flags)!.Invoke(window, new object[] { false })!);
-        // Pumping the dispatcher lets WPF raise this test App's Startup, whose own window re-applies the default theme.
-        Call("ApplyCurrentTheme");
-        // Its radio buttons share the navigation group name with this unshown window.
-        Call("SelectPage", 0);
         Call("ShowCounts", 1284L, 1261L, 23L);
         Render("3-running.png");
         // Request dots only exist in motion; place three along the line, the last one failed, to show what they look like.

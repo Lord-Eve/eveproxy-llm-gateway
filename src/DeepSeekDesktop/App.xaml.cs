@@ -19,6 +19,9 @@ public partial class App : Application
     private RegisteredWaitHandle? startRequestWait;
     protected override void OnStartup(StartupEventArgs e)
     {
+        // A check process (UiChecks) uses App only for its resources and builds its own window. WPF still raises Startup
+        // once its dispatcher runs, which used to open a second, real window with a tray icon; only this program starts one.
+        if (Assembly.GetEntryAssembly() != typeof(App).Assembly) { base.OnStartup(e); return; }
         string scope = InstanceScope();
         bool startService = ServiceLaunch.Has(e.Args, ServiceLaunch.StartServiceArgument), startInTray = ServiceLaunch.Has(e.Args, ServiceLaunch.TrayArgument);
         bool updateSession = e.Args.Length == 2 && e.Args[0] == "--update-session";
