@@ -302,7 +302,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             ResetAccount();
             AccountEditorCard.Visibility = Visibility.Collapsed;
             UpdateEmptyAccountsVisibility();
-            poolStatus = null;
+            // A failed start belonged to the previous channel; the new one starts out stopped (§6).
+            poolStatus = null; startFailure = null;
             TestReply.Text = "尚未测试";
             UpdateState();
             BuddyModelsStatus.Text = ProviderTexts.InitialModelCatalogStatus(settings.Provider);
@@ -394,9 +395,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
         ServiceStatus.Text = stopInProgress ? "停止中" : busy ? "正在启动" : ready ? poolStatus?.Title ?? "账号状态待确认" : running ? "初始化中" : startFailure != null ? "自动启动失败" : "已停止";
 
-        if (ready && poolStatus is { HasUsableAccount: true, HasFailures: false }) SetStatusTone("EpOk");
-        else if (ready || busy || startFailure != null) SetStatusTone(!ready && !busy ? "EpErr" : "EpBusy");
-        else SetStatusTone("EpIdle");
+        // The pill takes its tone from the same state as the core card, so "停止中" and "初始化中" are amber too.
+        var visual = ServiceVisuals.Of(stopInProgress, busy, running, ready, startFailure != null);
+        SetStatusTone(ServiceVisuals.Tone(visual, poolStatus is { HasUsableAccount: true, HasFailures: false }));
 
         ServiceDetail.Text = ready
             ? poolStatus?.Detail ?? "本地端口已启动，账号状态尚未确认；请等待状态读取或查看日志。"
@@ -406,8 +407,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         ServiceDetail.ToolTip = ServiceDetail.Text;
         tray?.SetStatus(ServiceStatus.Text);
 
-        // The visual state follows the checks above; the window's ServiceStates group switches every part that shows it.
-        var visual = ServiceVisuals.Of(stopInProgress, busy, running, ready, startFailure != null);
+        // The window's ServiceStates group switches every part that shows the visual state.
         if (visual != appliedVisual)
         {
             appliedVisual = visual;
