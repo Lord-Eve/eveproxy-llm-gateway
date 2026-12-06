@@ -44,6 +44,17 @@ public static class Providers
     };
     public static bool IsBuddy(string provider) => provider is CodeBuddy or WorkBuddy;
     public static bool IsSupported(string provider) => provider is DeepSeek or Qingyan or Grok or CodeBuddy or WorkBuddy or DeepAi;
+    // The channel list order before the user drags anything.
+    public static IReadOnlyList<string> DefaultOrder { get; } = Array.AsReadOnly(new[] { DeepSeek, Qingyan, Grok, CodeBuddy, WorkBuddy, DeepAi });
+    // A saved order is kept only when it names every channel exactly once; anything else (missing, duplicated
+    // or unknown entries, or no saved order at all) quietly falls back to the default order.
+    public static List<string> NormalizeOrder(IEnumerable<string>? order)
+    {
+        var list = order?.ToList();
+        return list != null && list.Count == DefaultOrder.Count && list.All(p => p != null && IsSupported(p)) && list.Distinct(StringComparer.Ordinal).Count() == list.Count
+            ? list
+            : DefaultOrder.ToList();
+    }
     public static bool IsBuddyLoginHost(string provider, string host) => provider switch
     {
         CodeBuddy => CodeBuddyLoginHosts.Contains(host), WorkBuddy => WorkBuddyLoginHosts.Contains(host), _ => false
@@ -74,6 +85,9 @@ public sealed class Settings
     public bool QingyanReuseConversation { get; set; }
     public string ProxyUrl { get; set; } = "";
     public bool DarkTheme { get; set; }
+    private List<string> providerOrder = Providers.DefaultOrder.ToList();
+    // Channel list order chosen by the user. Settings from older versions have no such field and load with the default order.
+    public List<string> ProviderOrder { get => providerOrder; set => providerOrder = Providers.NormalizeOrder(value); }
     public List<Account> Accounts { get; set; } = [];
     // True after the user starts the service, false after the user stops it; quitting and shutdown leave it as is.
     public bool? ServiceDesired { get; set; }

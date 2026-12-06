@@ -200,9 +200,78 @@ internal static class Program
             Layout(1080, 740);
         }
         typeof(MainWindow).GetMethod("ToggleTheme_Click", flags)!.Invoke(window, new object[] { window, new RoutedEventArgs() });
-        Check(fixture.DarkTheme && ((SolidColorBrush)Application.Current.Resources["EpSurfaceBg"]!).Color == Color.FromRgb(0x1C, 0x24, 0x36), "Theme toggle must switch to the Midnight Navy palette.");
+        Check(fixture.DarkTheme && ((SolidColorBrush)Application.Current.Resources["EpSurfaceBg"]!).Color == Color.FromRgb(0x11, 0x1A, 0x36) && ((TextBlock)window.FindName("ThemeLabel")).Text == "晴空浅色", "Theme toggle must switch to the 夜空深色 palette and offer 晴空浅色.");
         typeof(MainWindow).GetMethod("ToggleTheme_Click", flags)!.Invoke(window, new object[] { window, new RoutedEventArgs() });
-        Check(!fixture.DarkTheme && ((SolidColorBrush)Application.Current.Resources["EpSurfaceBg"]!).Color == Color.FromRgb(0xFF, 0xFF, 0xFF), "Theme toggle must restore the Glacier Indigo light palette.");
+        Check(!fixture.DarkTheme && ((SolidColorBrush)Application.Current.Resources["EpSurfaceBg"]!).Color == Color.FromRgb(0xFF, 0xFF, 0xFF) && ((TextBlock)window.FindName("ThemeLabel")).Text == "夜空深色", "Theme toggle must restore the 晴空浅色 palette and offer 夜空深色.");
+        {
+            // Embedded fonts load from the application resources, not from fonts the test machine happens to have.
+            var resources = Application.Current.Resources;
+            foreach (var (key, face) in new[] { ("EpFontDisplay", "Chakra Petch"), ("EpFontMono", "JetBrains Mono") })
+            {
+                var family = (FontFamily)resources[key]!;
+                Check(new Typeface(family, FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal).TryGetGlyphTypeface(out var glyphs)
+                    && glyphs.FontUri.ToString().Contains("Assets/Fonts/", StringComparison.OrdinalIgnoreCase)
+                    && glyphs.FamilyNames.Values.Contains(face), $"{key} must load the embedded {face} font.");
+            }
+            Check(ReferenceEquals(((TextBlock)window.FindName("EndpointBox")).FontFamily, resources["EpFontMono"]) && ReferenceEquals(keyText.FontFamily, resources["EpFontMono"]), "Endpoint and key must use the embedded monospace font.");
+            Check(Math.Abs(((Duration)resources["Dur.Card"]!).TimeSpan.TotalMilliseconds - 280) < 0.01
+                && Math.Abs(((Duration)resources["Dur.Button"]!).TimeSpan.TotalMilliseconds - 160) < 0.01
+                && Math.Abs(((Duration)resources["Dur.LongPress"]!).TimeSpan.TotalMilliseconds - 600) < 0.01,
+                "Motion durations must match the work order.");
+            var enter = (System.Windows.Media.Animation.KeySpline)resources["Ease.Enter"]!;
+            var enterFn = (SplineEase)resources["EaseFn.Enter"]!;
+            Check(enter.ControlPoint1 == new Point(0.05, 0.7) && enter.ControlPoint2 == new Point(0.1, 1)
+                && Math.Abs(enterFn.Ease(0.3) - enter.GetSplineProgress(0.3)) < 1e-9 && enterFn.Ease(0) == 0 && Math.Abs(enterFn.Ease(1) - 1) < 1e-9
+                && resources["Ease.Float"] is System.Windows.Media.Animation.SineEase { EasingMode: System.Windows.Media.Animation.EasingMode.EaseInOut },
+                "Easing tokens must share one curve between key frames and From/To animations.");
+
+            // Loops run only while someone can see them and Windows allows animation.
+            var target = new Border { Opacity = 1 };
+            var blink = new System.Windows.Media.Animation.DoubleAnimation(1, 0.35, new Duration(TimeSpan.FromSeconds(1.4)))
+            { AutoReverse = true, RepeatBehavior = System.Windows.Media.Animation.RepeatBehavior.Forever };
+            System.Windows.Media.Animation.Storyboard.SetTarget(blink, target);
+            System.Windows.Media.Animation.Storyboard.SetTargetProperty(blink, new PropertyPath(UIElement.OpacityProperty));
+            var board = new System.Windows.Media.Animation.Storyboard { Children = { blink } };
+            var host = new MotionHost(new Window());
+            void Simulate(bool visible, bool minimized, bool animations) =>
+                typeof(MotionHost).GetMethod("Simulate", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(host, new object[] { visible, minimized, animations });
+            var loop = host.Register(board, target);
+            Check(System.Windows.Media.Animation.Timeline.GetDesiredFrameRate(board) == MotionHost.FrameRate && host.Loops.Contains(loop), "Registered loops must run at 30 frames per second.");
+            Simulate(false, false, true);
+            loop.Play();
+            Check(loop.IsWanted && !loop.IsRunning, "A loop must not start while its window is hidden.");
+            Simulate(true, false, true);
+            Check(loop.IsRunning, "A wanted loop must run once the window is shown.");
+            Simulate(true, true, true);
+            Check(loop.IsPaused, "Minimizing must pause running loops.");
+            Simulate(false, false, true);
+            Check(loop.IsPaused, "Hiding to the tray must keep loops paused.");
+            Simulate(true, false, true);
+            Check(loop.IsRunning, "Restoring the window must resume paused loops.");
+            Simulate(true, false, false);
+            Check(!loop.IsRunning && !loop.IsPaused && target.Opacity == 1, "With Windows animations off, loops must rest on their still frame.");
+            Simulate(true, false, true);
+            Check(loop.IsRunning, "Turning animations back on must restart wanted loops.");
+            loop.Stop();
+            Check(!loop.IsWanted && !loop.IsRunning && target.Opacity == 1, "Stopping a loop must return to the still frame.");
+            Check(typeof(MainWindow).GetProperty("Motion", flags)!.GetValue(window) is MotionHost, "The window must own a motion host.");
+        }
+        {
+            // A custom channel order shows in the list, and choosing a row picks its channel rather than the default one at that index.
+            using var orderScope = new TempDataScope();
+            var ordered = new Settings { Provider = Providers.Grok, ProviderOrder = [Providers.DeepAi, Providers.Grok, Providers.DeepSeek, Providers.WorkBuddy, Providers.Qingyan, Providers.CodeBuddy] };
+            typeof(MainWindow).GetField("settings", flags)!.SetValue(window, ordered);
+            foreach (var method in new[] { "LoadSettings", "LoadAccounts", "ResetAccount" }) typeof(MainWindow).GetMethod(method, flags)!.Invoke(window, null);
+            Check(providerList.Items.Cast<ProviderChannelItem>().Select(i => i.Provider).SequenceEqual(ordered.ProviderOrder) && providerList.SelectedIndex == 1 && ((ProviderChannelItem)providerList.SelectedItem).Provider == Providers.Grok,
+                "The channel list must follow the saved order and select the active channel by name.");
+            typeof(MainWindow).GetField("initialized", flags)!.SetValue(window, true);
+            try { providerList.SelectedIndex = 0; }
+            finally { typeof(MainWindow).GetField("initialized", flags)!.SetValue(window, false); }
+            var chosen = (Settings)typeof(MainWindow).GetField("settings", flags)!.GetValue(window)!;
+            Check(chosen.Provider == Providers.DeepAi && chosen.ProviderOrder.SequenceEqual(ordered.ProviderOrder) && providerList.SelectedIndex == 0, "Choosing the first row of a custom order must switch to that row's channel and keep the order.");
+            typeof(MainWindow).GetField("settings", flags)!.SetValue(window, fixture);
+            foreach (var method in new[] { "LoadSettings", "LoadAccounts", "ResetAccount" }) typeof(MainWindow).GetMethod(method, flags)!.Invoke(window, null);
+        }
         Check(((CheckBox)window.FindName("QingyanThinkingBox")).IsChecked == false && ((CheckBox)window.FindName("QingyanReuseBox")).IsChecked == false, "Qingyan thinking and conversation reuse must default to off.");
         fixture.QingyanReuseConversation = true;
         typeof(MainWindow).GetMethod("LoadSettings", flags)!.Invoke(window, null);
@@ -352,11 +421,11 @@ internal static class Program
             typeof(MainWindow).GetMethod("ApplyCurrentTheme", flags)!.Invoke(window, null);
             typeof(MainWindow).GetMethod("LoadSettings", flags)!.Invoke(window, null);
             var modelHint = (TextBlock)window.FindName("ModelHint");
-            Check(((SolidColorBrush)modelHint.Foreground).Color == Color.FromRgb(0x0F, 0x17, 0x2A), "DeepSeek ModelHint must use EpText in light theme.");
+            Check(((SolidColorBrush)modelHint.Foreground).Color == Color.FromRgb(0x17, 0x25, 0x54), "DeepSeek ModelHint must use EpText in light theme.");
             typeof(MainWindow).GetMethod("ToggleTheme_Click", flags)!.Invoke(window, new object[] { window, new RoutedEventArgs() });
-            Check(((SolidColorBrush)modelHint.Foreground).Color == Color.FromRgb(0xF1, 0xF5, 0xF9), "Toggling to dark theme must dynamically update DeepSeek ModelHint foreground without LoadSettings().");
+            Check(((SolidColorBrush)modelHint.Foreground).Color == Color.FromRgb(0xEE, 0xF6, 0xFF), "Toggling to dark theme must dynamically update DeepSeek ModelHint foreground without LoadSettings().");
             typeof(MainWindow).GetMethod("ToggleTheme_Click", flags)!.Invoke(window, new object[] { window, new RoutedEventArgs() });
-            Check(((SolidColorBrush)modelHint.Foreground).Color == Color.FromRgb(0x0F, 0x17, 0x2A), "Toggling back to light theme must restore DeepSeek ModelHint foreground.");
+            Check(((SolidColorBrush)modelHint.Foreground).Color == Color.FromRgb(0x17, 0x25, 0x54), "Toggling back to light theme must restore DeepSeek ModelHint foreground.");
         }
         // Row quota queries must target the clicked row explicitly and leave an open editor on another account untouched.
         using (var isolatedRowQueryScope = new TempDataScope())
@@ -454,7 +523,9 @@ internal static class Program
             Check(ScopeFor(serviceData) == ScopeFor(serviceData + Path.DirectorySeparatorChar) && ScopeFor(serviceData) == ScopeFor(serviceData.ToUpperInvariant()), "Spellings of one data directory must share a single instance.");
             string defaultRoot = (string)storage.GetProperty("DefaultRoot")!.GetValue(null)!;
             Check(ScopeFor(defaultRoot) == ScopeFor(null) && ScopeFor(defaultRoot + Path.DirectorySeparatorChar) == ScopeFor(null) && ScopeFor(serviceData) != ScopeFor(null), "The default data directory must have one identity whether implicit or explicit; other directories stay separate.");
-            var boundAccount = new Account { Name = "bound fixture", Enabled = false };
+            var shellRoot = (FrameworkElement)window.FindName("ShellRoot");
+            ServiceVisual ServiceStateOf() => (ServiceVisual)typeof(MainWindow).GetProperty("ServiceState", flags)!.GetValue(window)!;
+            string VisualStateName() => VisualStateManager.GetVisualStateGroups(shellRoot).Cast<VisualStateGroup>().Single(g => g.Name == "ServiceStates").CurrentState?.Name ?? "";            var boundAccount = new Account { Name = "bound fixture", Enabled = false };
             var boundSettings = new Settings { Accounts = [boundAccount] };
             typeof(MainWindow).GetField("settings", flags)!.SetValue(window, boundSettings);
             typeof(MainWindow).GetMethod("SaveServiceDesired", flags)!.Invoke(window, new object[] { true });
@@ -468,6 +539,7 @@ internal static class Program
                 var current = (Settings)typeof(MainWindow).GetField("settings", flags)!.GetValue(window)!;
                 Check(current.ServiceDesired == true && ((TextBlock)window.FindName("ServiceStatus")).Text == "自动启动失败" && ((TextBlock)window.FindName("ServiceDetail")).Text.Contains(current.ProviderName), $"{provider}: a failed automatic start must show the error and keep the remembered state.");
                 Check(((Button)window.FindName("StartButton")).IsEnabled, $"{provider}: a failed automatic start must leave manual start available.");
+                Check(ServiceStateOf() == ServiceVisual.Error && VisualStateName() == "ServiceError", $"{provider}: a failed automatic start must switch the window to its error state.");
             }
             // As in the running app, awaits resume on the UI thread.
             SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext());
@@ -487,8 +559,10 @@ internal static class Program
             typeof(MainWindow).GetField("settings", flags)!.SetValue(window, new Settings { Provider = Providers.Grok, Port = freePort, Accounts = [new Account { Provider = Providers.Grok, Name = "Grok fixture", AccessToken = "fixture-access-only", RefreshToken = "fixture-refresh-only", TokenExpiresAt = DateTimeOffset.UtcNow.AddDays(1).ToUnixTimeSeconds() }] });
             Pump(Run("StartServiceAsync", true));
             Check(SavedDesired() == true && !((Button)window.FindName("StartButton")).IsEnabled, "A successful manual start must be remembered even though settings are locked while running.");
+            Check(ServiceStateOf() == ServiceVisual.Running && VisualStateName() == "ServiceRunning", "A ready service must switch the window to its running state.");
             Pump(Run("StopServiceAsync"));
             Check(SavedDesired() == false && ((TextBlock)window.FindName("ServiceStatus")).Text == "已停止", "Stopping the service must be remembered.");
+            Check(ServiceStateOf() == ServiceVisual.Stopped && VisualStateName() == "ServiceStopped", "A stopped service must switch the window back to its stopped state.");
             Pump(Run("StartServiceAsync", false));
             Check(SavedDesired() == false && !((Button)window.FindName("StartButton")).IsEnabled, "An automatic or --start-service start must not change the remembered state.");
             Pump(Run("StopServiceAsync"));

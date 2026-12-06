@@ -18,7 +18,7 @@ public partial class MainWindow
         int stops = stopRequests;
         AccountEditorCard.Visibility = Visibility.Collapsed;
         UpdateEmptyAccountsVisibility();
-        busy = true; UpdateState(); TotalCount.Text = SuccessCount.Text = FailedCount.Text = "0";
+        busy = true; UpdateState(); TotalCount.Text = SuccessCount.Text = FailedCount.Text = "0"; requestPulses.Reset();
         try
         {
             await engine.StartAsync(settings);
@@ -118,6 +118,8 @@ public partial class MainWindow
             TotalCount.Text = Number(stats, "total_requests");
             SuccessCount.Text = Number(stats, "success_requests");
             FailedCount.Text = Number(stats, "failed_requests");
+            var (requests, failures) = requestPulses.Observe(Count(stats, "total_requests"), Count(stats, "failed_requests"));
+            if (requests > 0) RequestPulse(requests, failures);
             var status = await engine.AdminAsync("status");
             if (engine.IsRunning && !stopInProgress)
             {
@@ -140,4 +142,14 @@ public partial class MainWindow
     }
 
     private static string Number(JsonElement element, string key) => element.TryGetProperty(key, out var value) ? value.ToString() : "0";
+
+    private static long Count(JsonElement element, string key) =>
+        element.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out long count) ? count : 0;
+
+    private readonly RequestPulseTracker requestPulses = new();
+
+    // Requests the engine answered since the previous poll; the request light dots on the channel line listen here.
+    internal event Action<int, int>? RequestPulsed;
+
+    private void RequestPulse(int requests, int failures) => RequestPulsed?.Invoke(requests, failures);
 }

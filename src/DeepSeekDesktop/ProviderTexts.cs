@@ -1,18 +1,12 @@
+using System.Collections.Generic;
 using DeepSeekDesktop.Core;
 
 namespace DeepSeekDesktop;
 
 internal static class ProviderTexts
 {
-    public static readonly string[] OrderedProviders =
-    [
-        Providers.DeepSeek,
-        Providers.Qingyan,
-        Providers.Grok,
-        Providers.CodeBuddy,
-        Providers.WorkBuddy,
-        Providers.DeepAi
-    ];
+    // Default channel order; the list on screen follows Settings.ProviderOrder.
+    public static IReadOnlyList<string> OrderedProviders => Providers.DefaultOrder;
 
     public static string ProtocolSummary(string provider) => provider switch
     {

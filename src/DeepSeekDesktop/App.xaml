@@ -9,6 +9,7 @@
       <ResourceDictionary.MergedDictionaries>
         <ui:ThemesDictionary Theme="Light" />
         <ui:ControlsDictionary />
+        <ResourceDictionary Source="Motion/MotionTokens.xaml" />
       </ResourceDictionary.MergedDictionaries>
 
       <local:AccountMetadataConverter x:Key="AccountMetadataConverter" />
@@ -16,44 +17,12 @@
       <local:AccountQuotaActionLabelConverter x:Key="AccountQuotaActionLabelConverter" />
       <local:AccountQuotaBadgeConverter x:Key="AccountQuotaBadgeConverter" />
 
-      <!-- Initial Glacier Indigo (冰川浅色) Brushes; dynamically flipped by ThemePalette.Apply -->
-      <LinearGradientBrush x:Key="EpWindowBg" StartPoint="0,0" EndPoint="1,1">
-        <GradientStop Color="#F3F6FC" Offset="0.0" />
-        <GradientStop Color="#EAF0FB" Offset="0.52" />
-        <GradientStop Color="#F4F7FD" Offset="1.0" />
-      </LinearGradientBrush>
-      <SolidColorBrush x:Key="EpChromeBg" Color="#DCF6F9FE" />
-      <SolidColorBrush x:Key="EpTopBarBg" Color="#D8FFFFFF" />
-      <SolidColorBrush x:Key="EpCanvasBg" Color="#A8F8FAFF" />
-      <SolidColorBrush x:Key="EpSurfaceBg" Color="#FFFFFF" />
-      <SolidColorBrush x:Key="EpSubtleBg" Color="#F5F8FE" />
-      <SolidColorBrush x:Key="EpHoverBg" Color="#EDF2FC" />
-      <SolidColorBrush x:Key="EpSelectedBg" Color="#1C4C6EF5" />
-      <SolidColorBrush x:Key="EpBorder" Color="#DFE6F4" />
-      <SolidColorBrush x:Key="EpBorderStrong" Color="#CBD6EC" />
-      <SolidColorBrush x:Key="EpText" Color="#0F172A" />
-      <SolidColorBrush x:Key="EpSecondary" Color="#52607A" />
-      <SolidColorBrush x:Key="EpTertiary" Color="#8492AD" />
-      <SolidColorBrush x:Key="EpAccent" Color="#4263EB" />
-      <SolidColorBrush x:Key="EpAccentText" Color="#364FC7" />
-      <SolidColorBrush x:Key="EpAccentSoft" Color="#1E4263EB" />
-      <LinearGradientBrush x:Key="EpPrimaryBtnBg" StartPoint="0,0" EndPoint="0,1">
-        <GradientStop Color="#4C6EF5" Offset="0" />
-        <GradientStop Color="#3B5BDB" Offset="1" />
-      </LinearGradientBrush>
-      <SolidColorBrush x:Key="EpStopBg" Color="#16E11D48" />
-      <SolidColorBrush x:Key="EpStopBorder" Color="#48E11D48" />
-      <SolidColorBrush x:Key="EpStopText" Color="#BE123C" />
-      <SolidColorBrush x:Key="EpSuccess" Color="#10B981" />
-      <SolidColorBrush x:Key="EpSuccessSoft" Color="#1E10B981" />
-      <SolidColorBrush x:Key="EpSuccessText" Color="#047857" />
-      <SolidColorBrush x:Key="EpWarn" Color="#D97706" />
-      <SolidColorBrush x:Key="EpWarnBg" Color="#1AF59E0B" />
-      <SolidColorBrush x:Key="EpWarnBorder" Color="#48F59E0B" />
-      <SolidColorBrush x:Key="EpDanger" Color="#E11D48" />
-      <SolidColorBrush x:Key="EpConsoleBg" Color="#111827" />
-      <SolidColorBrush x:Key="EpConsoleBorder" Color="#1E293B" />
-      <SolidColorBrush x:Key="EpConsoleFg" Color="#DBE4F3" />
+      <!-- Colour and gradient tokens (Ep*) come from ThemePalette.Apply: 晴空浅色 / 夜空深色, set before the window first renders. -->
+
+      <!-- Embedded OFL fonts (Assets/Fonts). Latin glyphs come from the embedded face; Chinese falls back to Microsoft YaHei UI. -->
+      <FontFamily x:Key="EpFontUi">Microsoft YaHei UI, Segoe UI Variable, Segoe UI</FontFamily>
+      <FontFamily x:Key="EpFontDisplay">./Assets/Fonts/#Chakra Petch, Microsoft YaHei UI</FontFamily>
+      <FontFamily x:Key="EpFontMono">./Assets/Fonts/#JetBrains Mono, Microsoft YaHei UI</FontFamily>
 
       <!-- Surface Group Card (Win11 Flat Grouped Rows) -->
       <Style x:Key="EpGroup" TargetType="Border">
@@ -89,7 +58,7 @@
       <!-- Clean Custom Buttons with Deterministic Templates -->
       <Style x:Key="EpPrimaryBtn" TargetType="Button">
         <Setter Property="Background" Value="{DynamicResource EpPrimaryBtnBg}" />
-        <Setter Property="Foreground" Value="#FFFFFF" />
+        <Setter Property="Foreground" Value="{DynamicResource EpPrimaryBtnText}" />
         <Setter Property="BorderThickness" Value="0" />
         <Setter Property="Padding" Value="14,7" />
         <Setter Property="FontSize" Value="12.5" />
@@ -197,7 +166,7 @@
         </Setter>
       </Style>
 
-      <!-- Win11 Navigation Sidebar Item with 3px Left Indigo Indicator -->
+      <!-- Navigation sidebar item with a 3px active bar on the left -->
       <Style x:Key="EpNavRadio" TargetType="RadioButton">
         <Setter Property="Foreground" Value="{DynamicResource EpText}" />
         <Setter Property="Background" Value="Transparent" />
@@ -212,7 +181,7 @@
                 <Border x:Name="Bg" Background="{TemplateBinding Background}" CornerRadius="7" Padding="{TemplateBinding Padding}">
                   <ContentPresenter VerticalAlignment="Center" TextElement.Foreground="{TemplateBinding Foreground}" />
                 </Border>
-                <Border x:Name="Bar" Width="3" CornerRadius="2" HorizontalAlignment="Left" Margin="0,7,0,7" Background="{DynamicResource EpAccent}" Visibility="Collapsed" />
+                <Border x:Name="Bar" Width="3" CornerRadius="2" HorizontalAlignment="Left" Margin="0,7,0,7" Background="{DynamicResource EpNavActiveBar}" Visibility="Collapsed" />
               </Grid>
               <ControlTemplate.Triggers>
                 <Trigger Property="IsMouseOver" Value="True">
@@ -230,7 +199,7 @@
         </Setter>
       </Style>
 
-      <!-- Master ListBoxItem with 3px Left Indigo Indicator -->
+      <!-- Master ListBoxItem with a 3px active bar on the left -->
       <Style x:Key="EpProviderItem" TargetType="ListBoxItem">
         <Setter Property="Foreground" Value="{DynamicResource EpText}" />
         <Setter Property="Background" Value="Transparent" />
@@ -245,7 +214,7 @@
                 <Border x:Name="Bg" Background="{TemplateBinding Background}" CornerRadius="7" Padding="{TemplateBinding Padding}">
                   <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Stretch" TextElement.Foreground="{TemplateBinding Foreground}" />
                 </Border>
-                <Border x:Name="Bar" Width="3" CornerRadius="2" HorizontalAlignment="Left" Margin="0,7,0,7" Background="{DynamicResource EpAccent}" Visibility="Collapsed" />
+                <Border x:Name="Bar" Width="3" CornerRadius="2" HorizontalAlignment="Left" Margin="0,7,0,7" Background="{DynamicResource EpNavActiveBar}" Visibility="Collapsed" />
               </Grid>
               <ControlTemplate.Triggers>
                 <Trigger Property="IsMouseOver" Value="True">
@@ -293,7 +262,7 @@
         </Setter>
       </Style>
 
-      <!-- Royal Indigo Pill ToggleSwitch (CheckBox Template) -->
+      <!-- Pill toggle switch (CheckBox template) -->
       <Style x:Key="EpSwitch" TargetType="CheckBox">
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="VerticalAlignment" Value="Center" />
@@ -301,7 +270,7 @@
           <Setter.Value>
             <ControlTemplate TargetType="CheckBox">
               <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                <Border x:Name="Track" Width="38" Height="20" CornerRadius="10" Background="{DynamicResource EpSubtleBg}" BorderBrush="{DynamicResource EpBorderStrong}" BorderThickness="1">
+                <Border x:Name="Track" Width="38" Height="20" CornerRadius="10" Background="{DynamicResource EpSwitchOff}" BorderBrush="{DynamicResource EpBorderStrong}" BorderThickness="1">
                   <Ellipse x:Name="Thumb" Width="14" Height="14" Fill="{DynamicResource EpTertiary}" HorizontalAlignment="Left" Margin="2,0,0,0" />
                 </Border>
                 <ContentPresenter x:Name="LabelPresenter" Margin="8,0,0,0" VerticalAlignment="Center" RecognizesAccessKey="True" TextElement.Foreground="{DynamicResource EpText}" />
@@ -311,8 +280,8 @@
                   <Setter TargetName="LabelPresenter" Property="Visibility" Value="Collapsed" />
                 </Trigger>
                 <Trigger Property="IsChecked" Value="True">
-                  <Setter TargetName="Track" Property="Background" Value="{DynamicResource EpAccent}" />
-                  <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource EpAccent}" />
+                  <Setter TargetName="Track" Property="Background" Value="{DynamicResource EpSwitchOn}" />
+                  <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource EpSwitchOn}" />
                   <Setter TargetName="Thumb" Property="Fill" Value="#FFFFFF" />
                   <Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right" />
                   <Setter TargetName="Thumb" Property="Margin" Value="0,0,2,0" />

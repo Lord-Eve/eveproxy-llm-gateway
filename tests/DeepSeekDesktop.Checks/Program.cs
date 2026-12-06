@@ -173,4 +173,56 @@ deepAi.Accounts[0].AccessToken = "short"; Invalid(() => deepAi.Validate(), "Deep
 deepAi.Accounts[0].AccessToken = "injected\r\nheader-0123456789"; Invalid(() => deepAi.Validate(), "DeepAI Code Api-Key must not inject headers.");
 deepAi.Accounts[0].AccessToken = "fixture-deepai-key-0123456789"; deepAi.DeepAiModel = "bad\nmodel";
 Invalid(() => deepAi.Validate(), "DeepAI Code model IDs must reject control characters.");
+
+// Channel order: settings from older versions, invalid saved orders and valid saved orders.
+string[] defaultOrder = [Providers.DeepSeek, Providers.Qingyan, Providers.Grok, Providers.CodeBuddy, Providers.WorkBuddy, Providers.DeepAi];
+Check(Providers.DefaultOrder.SequenceEqual(defaultOrder), "The default channel order must stay DeepSeek, 清言, Grok, CodeBuddy, WorkBuddy, DeepAI.");
+Check(new Settings().ProviderOrder.SequenceEqual(defaultOrder), "New settings must start with the default channel order.");
+const string olderSettings = """{"Provider":"qingyan","Port":23456,"ApiKey":"sk-local-previous-0123456789012345","DarkTheme":true,"QingyanThinking":true,"Accounts":[{"Provider":"qingyan","RefreshToken":"fixture-order-refresh-0123456789"}]}""";
+var older = JsonSerializer.Deserialize(olderSettings, SettingsJsonContext.Default.Settings)!;
+Check(older.ProviderOrder.SequenceEqual(defaultOrder), "Settings saved before channel ordering existed must load with the default order.");
+Check(older.Provider == Providers.Qingyan && older.Port == 23456 && older.DarkTheme && older.QingyanThinking && older.Accounts.Single().RefreshToken == "fixture-order-refresh-0123456789", "Loading settings without a channel order must keep every other setting.");
+foreach (var (json, why) in new[]
+{
+    ("null", "a null order"),
+    ("[]", "an empty order"),
+    ("""["grok","deepseek","qingyan","codebuddy","workbuddy"]""", "a missing channel"),
+    ("""["grok","deepseek","qingyan","codebuddy","workbuddy","deepai","deepai"]""", "an extra entry"),
+    ("""["grok","deepseek","qingyan","codebuddy","grok","deepai"]""", "a duplicated channel"),
+    ("""["grok","deepseek","qingyan","codebuddy","workbuddy","openai"]""", "an unknown channel"),
+    ("""["Grok","deepseek","qingyan","codebuddy","workbuddy","deepai"]""", "a channel in the wrong case"),
+    ("""["grok","deepseek",null,"codebuddy","workbuddy","deepai"]""", "a null entry")
+})
+{
+    var loaded = JsonSerializer.Deserialize(olderSettings.Replace("\"DarkTheme\"", "\"ProviderOrder\":" + json + ",\"DarkTheme\""), SettingsJsonContext.Default.Settings)!;
+    Check(loaded.ProviderOrder.SequenceEqual(defaultOrder), $"A saved channel order with {why} must fall back to the default order without an error.");
+    Check(loaded.Provider == Providers.Qingyan && loaded.Port == 23456 && loaded.DarkTheme && loaded.Accounts.Count == 1, $"A saved channel order with {why} must not clear other settings.");
+    loaded.Validate();
+}
+string[] customOrder = [Providers.DeepAi, Providers.Grok, Providers.DeepSeek, Providers.WorkBuddy, Providers.Qingyan, Providers.CodeBuddy];
+var reordered = JsonSerializer.Deserialize(olderSettings.Replace("\"DarkTheme\"", "\"ProviderOrder\":" + JsonSerializer.Serialize(customOrder) + ",\"DarkTheme\""), SettingsJsonContext.Default.Settings)!;
+Check(reordered.ProviderOrder.SequenceEqual(customOrder), "A valid saved channel order must load as saved.");
+var roundTrip = JsonSerializer.Deserialize(JsonSerializer.Serialize(reordered, SettingsJsonContext.Default.Settings), SettingsJsonContext.Default.Settings)!;
+Check(roundTrip.ProviderOrder.SequenceEqual(customOrder) && reordered.Clone().ProviderOrder.SequenceEqual(customOrder), "A valid channel order must survive saving and cloning.");
+Check(!ReferenceEquals(reordered.Clone().ProviderOrder, reordered.ProviderOrder), "A cloned settings object must not share the channel order list.");
+reordered.ProviderOrder = [Providers.DeepAi];
+Check(reordered.ProviderOrder.SequenceEqual(defaultOrder), "Assigning an incomplete order must fall back to the default order.");
+
+// Service visual state follows the same precedence as the status text.
+Check(ServiceVisuals.Of(stopping: false, starting: false, running: false, ready: false, failed: false) == ServiceVisual.Stopped, "An idle service must show as stopped.");
+Check(ServiceVisuals.Of(stopping: false, starting: true, running: false, ready: false, failed: false) == ServiceVisual.Starting, "A start in progress must show as starting.");
+Check(ServiceVisuals.Of(stopping: false, starting: false, running: true, ready: false, failed: false) == ServiceVisual.Starting, "A listening engine that is not ready must still show as starting.");
+Check(ServiceVisuals.Of(stopping: false, starting: false, running: true, ready: true, failed: false) == ServiceVisual.Running, "A ready engine must show as running.");
+Check(ServiceVisuals.Of(stopping: true, starting: true, running: true, ready: true, failed: false) == ServiceVisual.Stopping, "A stop in progress must win over every other state.");
+Check(ServiceVisuals.Of(stopping: false, starting: false, running: false, ready: false, failed: true) == ServiceVisual.Error, "A failed start must show as an error.");
+Check(ServiceVisuals.Of(stopping: false, starting: true, running: false, ready: false, failed: true) == ServiceVisual.Starting, "Retrying after a failure must show as starting.");
+
+// Request pulses: the change in the engine's running totals between two polls.
+var pulses = new RequestPulseTracker();
+Check(pulses.Observe(0, 0) == (0, 0), "No requests must mean no pulse.");
+Check(pulses.Observe(3, 0) == (3, 0) && pulses.Observe(3, 0) == (0, 0), "Each poll must report only the requests since the previous poll.");
+Check(pulses.Observe(9, 1) == (6, 1), "Failures must be reported with the requests that include them.");
+Check(pulses.Observe(2, 0) == (0, 0) && pulses.Observe(4, 1) == (2, 1), "Counters that restart must rebase without a pulse.");
+pulses.Reset();
+Check(pulses.Observe(1, 0) == (1, 0), "A new service session must count from zero.");
 Console.WriteLine($"PASS: {assertions} core checks");
