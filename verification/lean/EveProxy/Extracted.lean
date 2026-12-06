@@ -89,6 +89,13 @@ def architecture : Architecture := [
     version := none }
 ]
 
+def deployments : List Deployment := [
+  { project := "DeepSeekDesktop.Updater", selfContained := true, singleFile := true,
+    search := [], relative := [] },
+  { project := "DeepSeekDesktop", selfContained := false, singleFile := true,
+    search := [.appRelative], relative := ["runtime"] }
+]
+
 def listeners : List ListenerSite := [
   { file := "src/DeepSeekDesktop/EngineHost.cs", api := "TcpListener", address := .loopback },
   { file := "src/DeepSeekDesktop.Gateway/GatewayInfrastructure.cs", api := "Kestrel.Listen", address := .loopback },

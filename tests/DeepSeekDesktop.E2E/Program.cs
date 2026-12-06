@@ -51,6 +51,21 @@ internal static class Scenarios
         var process = h.Launch(data);
         var window = h.MainWindow(process);
 
+        // A packaged program runs on the private .NET runtime beside it (AppHostRelativeDotNet), never on a
+        // machine-wide installation such as the SDK on this runner.
+        string runtime = Path.Combine(Path.GetDirectoryName(h.App)!, "runtime");
+        if (Directory.Exists(runtime))
+        {
+            process.Refresh();
+            var modules = process.Modules.Cast<ProcessModule>().Select(m => m.FileName).ToList();
+            bool LoadedFrom(string module, string folder) => modules.Any(m =>
+                string.Equals(Path.GetFileName(m), module, StringComparison.OrdinalIgnoreCase) && UpdatePackage.Within(m, Path.Combine(runtime, folder)));
+            h.Check(LoadedFrom("hostfxr.dll", "host") && LoadedFrom("coreclr.dll", @"shared\Microsoft.NETCore.App") &&
+                LoadedFrom("wpfgfx_cor3.dll", @"shared\Microsoft.WindowsDesktop.App") &&
+                !modules.Any(m => string.Equals(Path.GetFileName(m), "coreclr.dll", StringComparison.OrdinalIgnoreCase) && !UpdatePackage.Within(m, runtime)),
+                "The packaged program must load .NET and WPF only from its own runtime folder.");
+        }
+
         // The window fits the screen (small or highly scaled work areas shrink it), shows the build version,
         // and starts stopped with the empty-account guidance.
         var screen = h.Automation.GetDesktop().BoundingRectangle;

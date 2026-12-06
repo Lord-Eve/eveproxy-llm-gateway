@@ -47,6 +47,12 @@ theorem shipped_code_never_reaches_tests {a b : String} (r : Reaches arch a b)
     (h : Rules.roleOf arch a = some .product) : Rules.roleOf arch b = some .product :=
   Rules.product_closure product_isolated_from_tests r h
 
+/-! ### Deployment (tools/publish-windows.ps1) -/
+
+theorem deployments_covered : Rules.DeploymentsCovered Extracted.deployments := by decide
+theorem updater_self_contained : Rules.UpdaterSelfContained Extracted.deployments := by decide
+theorem desktop_private_runtime : Rules.DesktopPrivateRuntime Extracted.deployments := by decide
+
 /-! ### Trust boundary of the local API -/
 
 theorem listeners_loopback : ListenersLoopback Extracted.listeners := by decide
@@ -99,6 +105,28 @@ theorem settings_never_touched (fold : Char → Char) (hfold : ∀ c, fold c = f
     ¬ AtOrUnder (foldPath fold (e.target (layout install dataRoot)))
       (foldPath fold (layout install dataRoot).settings) :=
   settings_untouched_by_code fold hfold (layout install dataRoot) hroot hinst hne passed.1 passed.2 e he
+
+/-- The desktop's private runtime folder, relative to the installation (`AppHostRelativeDotNet`). -/
+def privateRuntime : Path Char :=
+  ((Extracted.deployments.find? (·.project == Rules.desktop)).map (·.relative.map String.toList)).getD []
+
+theorem private_runtime_inside : privateRuntime ≠ [] ∧ SepFree '\\' privateRuntime := by
+  refine ⟨by decide, ?_⟩
+  unfold SepFree
+  decide
+
+/-- **Runtime updates never touch the encrypted settings.** Installing, deleting or rolling back any file of
+    the private runtime is an installer effect strictly inside the installation, so the settings safety
+    theorem covers it. -/
+theorem runtime_updates_never_touch_settings (fold : Char → Char) (hfold : ∀ c, fold c = fold '\\' → c = '\\')
+    (install dataRoot : Path Char) (hroot : SepFree '\\' dataRoot) (hinst : SepFree '\\' install)
+    (hne : install ≠ [])
+    (passed : withinCode fold dataRoot install = false ∧ foldPath fold dataRoot ≠ foldPath fold install)
+    (file : Path Char) :
+    ¬ AtOrUnder (foldPath fold ((Effect.install (privateRuntime ++ file)).target (layout install dataRoot)))
+      (foldPath fold (layout install dataRoot).settings) :=
+  settings_never_touched fold hfold install dataRoot hroot hinst hne passed _
+    (by simp [Effect.Admissible, private_runtime_inside.1])
 
 theorem zip_checks_present : Zip.ChecksPresent Extracted.zipRules := by decide
 theorem zip_device_names_covered : Zip.DeviceNamesCovered Extracted.zipRules := by decide
