@@ -24,6 +24,54 @@
       <FontFamily x:Key="EpFontDisplay">./Assets/Fonts/#Chakra Petch, Microsoft YaHei UI</FontFamily>
       <FontFamily x:Key="EpFontMono">./Assets/Fonts/#JetBrains Mono, Microsoft YaHei UI</FontFamily>
 
+      <!-- Glass panel (§3, §4.1): translucent fill, outline with a lit top edge. -->
+      <Style x:Key="EpGlassPanel" TargetType="Border">
+        <Setter Property="Background" Value="{DynamicResource EpGlassBg}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource EpGlassEdge}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="16" />
+      </Style>
+
+      <!-- A button that is only its content: used where a whole block is clickable, such as the counters. -->
+      <Style x:Key="EpPlainBtn" TargetType="Button">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Foreground" Value="{DynamicResource EpText}" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="Template">
+          <Setter.Value>
+            <ControlTemplate TargetType="Button">
+              <Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+                <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center" />
+              </Border>
+            </ControlTemplate>
+          </Setter.Value>
+        </Setter>
+      </Style>
+
+      <!-- The core orb's hit area: round, invisible, with a ring when it has keyboard focus. -->
+      <Style x:Key="EpOrbBtn" TargetType="Button">
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+        <Setter Property="Template">
+          <Setter.Value>
+            <ControlTemplate TargetType="Button">
+              <Grid>
+                <Ellipse Fill="Transparent" />
+                <Ellipse x:Name="FocusRing" Margin="-5" Stroke="{DynamicResource EpAccent}" StrokeThickness="2" Visibility="Collapsed" />
+              </Grid>
+              <ControlTemplate.Triggers>
+                <Trigger Property="IsKeyboardFocused" Value="True">
+                  <Setter TargetName="FocusRing" Property="Visibility" Value="Visible" />
+                </Trigger>
+              </ControlTemplate.Triggers>
+            </ControlTemplate>
+          </Setter.Value>
+        </Setter>
+      </Style>
+
       <!-- Surface Group Card (Win11 Flat Grouped Rows) -->
       <Style x:Key="EpGroup" TargetType="Border">
         <Setter Property="Background" Value="{DynamicResource EpSurfaceBg}" />

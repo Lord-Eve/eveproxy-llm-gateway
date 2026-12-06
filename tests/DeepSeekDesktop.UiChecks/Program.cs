@@ -30,6 +30,13 @@ internal static class Program
         root.Measure(new Size(1080, 740));
         root.Arrange(new Rect(0, 0, 1080, 740));
         root.UpdateLayout();
+        if (args.Length >= 2 && args[0] == "--states")
+        {
+            // Screenshots of every service state for review (no checks): --states <directory> [--dark].
+            RenderStates(window, root, args[1], args.Contains("--dark"));
+            app.Shutdown();
+            return;
+        }
         int checks = 0;
         void Check(bool condition, string message)
         {
@@ -271,6 +278,30 @@ internal static class Program
             Check(chosen.Provider == Providers.DeepAi && chosen.ProviderOrder.SequenceEqual(ordered.ProviderOrder) && providerList.SelectedIndex == 0, "Choosing the first row of a custom order must switch to that row's channel and keep the order.");
             typeof(MainWindow).GetField("settings", flags)!.SetValue(window, fixture);
             foreach (var method in new[] { "LoadSettings", "LoadAccounts", "ResetAccount" }) typeof(MainWindow).GetMethod(method, flags)!.Invoke(window, null);
+        }
+        {
+            // Counters moved from the top bar into the core card, with bars for each count's share (§3, §5.2).
+            var showCounts = typeof(MainWindow).GetMethod("ShowCounts", flags)!;
+            double Bar(string name) => ((ScaleTransform)((FrameworkElement)window.FindName(name)).RenderTransform).ScaleX;
+            var core = (FrameworkElement)window.FindName("CoreCard");
+            Check(core.IsAncestorOf((DependencyObject)window.FindName("TrafficButton")) && core.IsAncestorOf((DependencyObject)window.FindName("TotalCount"))
+                && !((FrameworkElement)window.FindName("CommandBar")).IsAncestorOf((DependencyObject)window.FindName("TotalCount")), "The request counters must sit in the core card, not the top bar.");
+            showCounts.Invoke(window, new object[] { 1284L, 1261L, 23L });
+            Check(((TextBlock)window.FindName("TotalCount")).Text == "1,284" && ((TextBlock)window.FindName("FailedCount")).Text == "23"
+                && Bar("TotalBar") == 1 && Math.Abs(Bar("SuccessBar") - 1261.0 / 1284) < 1e-9 && Math.Abs(Bar("FailedBar") - 0.02) < 1e-9, "Counters must group digits and size their bars by share.");
+            showCounts.Invoke(window, new object[] { 0L, 0L, 0L });
+            Check(Bar("TotalBar") == 0 && Bar("SuccessBar") == 0 && Bar("FailedBar") == 0, "Without requests the bars must be empty.");
+
+            // A failed automatic start turns the orb rose; the status bar carries the reason in the error colour.
+            typeof(MainWindow).GetField("startFailure", flags)!.SetValue(window, "fixture failure");
+            typeof(MainWindow).GetMethod("UpdateState", flags)!.Invoke(window, null);
+            Check(((TrackedText)window.FindName("CoreStateLabel")).Text == "CORE · FAULT" && ((UIElement)window.FindName("OrbFault")).Opacity == 1 && ((UIElement)window.FindName("OrbOff")).Opacity == 0
+                && ((SolidColorBrush)((TextBlock)window.FindName("ServiceDetail")).Foreground).Color == ((SolidColorBrush)Application.Current.Resources["EpErrText"]!).Color
+                && System.Windows.Automation.AutomationProperties.GetName((Button)window.FindName("CoreOrb")).Contains("启动"), "A failed start must show the fault orb and offer a restart.");
+            typeof(MainWindow).GetField("startFailure", flags)!.SetValue(window, null);
+            typeof(MainWindow).GetMethod("UpdateState", flags)!.Invoke(window, null);
+            Check(((TrackedText)window.FindName("CoreStateLabel")).Text == "CORE · OFFLINE" && ((UIElement)window.FindName("OrbFault")).Opacity == 0 && ((UIElement)window.FindName("OrbOff")).Opacity == 1, "Clearing the failure must return the orb to its stopped look.");
+            Check(((TextBlock)window.FindName("StatusEndpoint")).Text == $"127.0.0.1:{fixture.Port}", "The status bar must show the local address with its port.");
         }
         Check(((CheckBox)window.FindName("QingyanThinkingBox")).IsChecked == false && ((CheckBox)window.FindName("QingyanReuseBox")).IsChecked == false, "Qingyan thinking and conversation reuse must default to off.");
         fixture.QingyanReuseConversation = true;
@@ -554,15 +585,60 @@ internal static class Program
                 Check(task.IsCompletedSuccessfully, $"The service operation must finish: {task.Status} {task.Exception?.GetBaseException()}");
             }
             Task Run(string method, params object[] parameters) => (Task)typeof(MainWindow).GetMethod(method, flags)!.Invoke(window, parameters)!;
+            // For work the window starts on its own (orb clicks and presses), wait for the state it leads to.
+            void PumpUntil(Func<bool> done, string what)
+            {
+                var frame = new System.Windows.Threading.DispatcherFrame();
+                var deadline = DateTime.UtcNow.AddSeconds(30);
+                var poll = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(20) };
+                poll.Tick += (_, _) => { if (done() || DateTime.UtcNow > deadline) { poll.Stop(); frame.Continue = false; } };
+                poll.Start();
+                System.Windows.Threading.Dispatcher.PushFrame(frame);
+                Check(done(), $"Timed out waiting for {what}.");
+            }
             // An unexpired fixture Grok token starts the local gateway without contacting upstream.
             int freePort; { var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0); probe.Start(); freePort = ((System.Net.IPEndPoint)probe.LocalEndpoint).Port; probe.Stop(); }
             typeof(MainWindow).GetField("settings", flags)!.SetValue(window, new Settings { Provider = Providers.Grok, Port = freePort, Accounts = [new Account { Provider = Providers.Grok, Name = "Grok fixture", AccessToken = "fixture-access-only", RefreshToken = "fixture-refresh-only", TokenExpiresAt = DateTimeOffset.UtcNow.AddDays(1).ToUnixTimeSeconds() }] });
             Pump(Run("StartServiceAsync", true));
             Check(SavedDesired() == true && !((Button)window.FindName("StartButton")).IsEnabled, "A successful manual start must be remembered even though settings are locked while running.");
             Check(ServiceStateOf() == ServiceVisual.Running && VisualStateName() == "ServiceRunning", "A ready service must switch the window to its running state.");
-            Pump(Run("StopServiceAsync"));
+            var orb = (Button)window.FindName("CoreOrb");
+            {
+                // The core card while running: lit, with its breathing and ring loops wanted; a click only explains the long press.
+                var motion = (MotionHost)typeof(MainWindow).GetProperty("Motion", flags)!.GetValue(window)!;
+                Check(((TrackedText)window.FindName("CoreStateLabel")).Text == "CORE · ONLINE" && ((UIElement)window.FindName("OrbOff")).Opacity == 0
+                    && ((UIElement)window.FindName("CoreHalo")).Opacity == 1 && motion.Loops.Count(l => l.IsWanted) == 2,
+                    "A running service must light the orb and want its breathing and ring loops.");
+                Check(System.Windows.Automation.AutomationProperties.GetName(orb).Contains("长按"), "The running orb must announce the long press.");
+                typeof(MainWindow).GetMethod("CoreOrb_Click", flags)!.Invoke(window, new object[] { orb, new RoutedEventArgs() });
+                Check(((TextBlock)window.FindName("Notice")).Text == "长按光球 0.6 秒可停止服务" && ServiceStateOf() == ServiceVisual.Running, "Clicking the running orb must only explain the long press.");
+                // A press let go before 0.6 s stops nothing; one still held when the timer fires stops the service.
+                var ring = (FrameworkElement)window.FindName("CorePressRing");
+                var setPressed = typeof(System.Windows.Controls.Primitives.ButtonBase).GetMethod("SetIsPressed", flags)!;
+                var press = typeof(MainWindow).GetMethod("CoreOrb_PreviewMouseLeftButtonDown", flags)!;
+                var elapsed = typeof(MainWindow).GetMethod("OrbPressElapsed", flags)!;
+                System.Windows.Input.MouseButtonEventArgs Down() =>
+                    new(System.Windows.Input.Mouse.PrimaryDevice, 0, System.Windows.Input.MouseButton.Left) { RoutedEvent = UIElement.PreviewMouseLeftButtonDownEvent };
+                press.Invoke(window, new object[] { orb, Down() });
+                Check(ring.Visibility == Visibility.Visible, "Pressing the running orb must show the stop progress ring.");
+                elapsed.Invoke(window, new object?[] { null, EventArgs.Empty });
+                Check(ring.Visibility == Visibility.Collapsed && ServiceStateOf() == ServiceVisual.Running, "Letting go before the long press completes must keep the service running.");
+                press.Invoke(window, new object[] { orb, Down() });
+                setPressed.Invoke(orb, new object[] { true });
+                elapsed.Invoke(window, new object?[] { null, EventArgs.Empty });
+                setPressed.Invoke(orb, new object[] { false });
+                Check(ring.Visibility == Visibility.Collapsed, "The progress ring must go once the long press fires.");
+                PumpUntil(() => ServiceStateOf() == ServiceVisual.Stopped, "the long press to stop the service");
+                Check(((TrackedText)window.FindName("CoreStateLabel")).Text == "CORE · OFFLINE" && ((UIElement)window.FindName("OrbOff")).Opacity == 1 && motion.Loops.All(l => !l.IsWanted),
+                    "A stopped service must grey the orb and stop every loop.");
+            }
             Check(SavedDesired() == false && ((TextBlock)window.FindName("ServiceStatus")).Text == "已停止", "Stopping the service must be remembered.");
             Check(ServiceStateOf() == ServiceVisual.Stopped && VisualStateName() == "ServiceStopped", "A stopped service must switch the window back to its stopped state.");
+            // A click (or Space) on the stopped orb is the same manual start as the 启动服务 button.
+            typeof(MainWindow).GetMethod("CoreOrb_Click", flags)!.Invoke(window, new object[] { orb, new RoutedEventArgs() });
+            PumpUntil(() => ServiceStateOf() == ServiceVisual.Running, "a click on the stopped orb to start the service");
+            Check(SavedDesired() == true, "Starting from the orb must be remembered like any manual start.");
+            Pump(Run("StopServiceAsync"));
             Pump(Run("StartServiceAsync", false));
             Check(SavedDesired() == false && !((Button)window.FindName("StartButton")).IsEnabled, "An automatic or --start-service start must not change the remembered state.");
             Pump(Run("StopServiceAsync"));
@@ -575,6 +651,92 @@ internal static class Program
         finally { Environment.SetEnvironmentVariable("DEEPSEEK_DESKTOP_DATA_DIR", null); Directory.Delete(serviceData, true); }
         Console.WriteLine($"PASS: {checks} WPF layout and inherited color checks (no real settings or login)");
         app.Shutdown();
+    }
+
+    // Renders the window in each service state with fictitious accounts. Starting, stopping and failure are set
+    // through the window's own fields; running is real: a local Grok gateway with an unexpired fixture token,
+    // which never contacts upstream. The counters shown while running are fixture numbers.
+    private static void RenderStates(MainWindow window, FrameworkElement root, string directory, bool dark)
+    {
+        var flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        void Call(string method, params object[] parameters) => typeof(MainWindow).GetMethod(method, flags)!.Invoke(window, parameters);
+        void Set(string field, object? value) => typeof(MainWindow).GetField(field, flags)!.SetValue(window, value);
+        void Render(string name, double width = 1080, double height = 740)
+        {
+            ((Panel)root).Background = window.Background;
+            for (int pass = 0; pass < 2; pass++)
+            {
+                foreach (var element in Descendants(root).OfType<UIElement>()) element.InvalidateMeasure();
+                root.InvalidateMeasure();
+                root.Measure(new Size(width, height));
+                root.Arrange(new Rect(0, 0, width, height));
+                root.UpdateLayout();
+            }
+            var bitmap = new RenderTargetBitmap((int)width, (int)height, 96, 96, PixelFormats.Pbgra32);
+            bitmap.Render(root);
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(bitmap));
+            using var file = File.Create(Path.Combine(directory, name));
+            encoder.Save(file);
+        }
+        void Pump(Task task)
+        {
+            var frame = new System.Windows.Threading.DispatcherFrame();
+            task.ContinueWith(_ => frame.Continue = false, TaskScheduler.Default);
+            System.Windows.Threading.Dispatcher.PushFrame(frame);
+            task.GetAwaiter().GetResult();
+        }
+        Directory.CreateDirectory(directory);
+        SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext());
+        int port; { var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0); probe.Start(); port = ((System.Net.IPEndPoint)probe.LocalEndpoint).Port; probe.Stop(); }
+        var demo = new Settings
+        {
+            Provider = Providers.DeepAi,
+            DarkTheme = dark,
+            Port = port,
+            Accounts =
+            [
+                new Account { Provider = Providers.DeepAi, Name = "主力开发账号", Login = "eve_dev", AccessToken = "fixture-deepai-preview-key-0000", Enabled = true },
+                new Account { Provider = Providers.CodeBuddy, Name = "CodeBuddy 个人号", RefreshToken = "fixture-buddy-preview-token-0000", Enabled = true },
+                new Account { Provider = Providers.Qingyan, Name = "清言一号", RefreshToken = "fixture-qingyan-preview-token-01", Enabled = true },
+                new Account { Provider = Providers.Qingyan, Name = "清言二号", RefreshToken = "fixture-qingyan-preview-token-02", Enabled = true },
+                new Account { Provider = Providers.Grok, Name = "xAI 开发者账号", AccessToken = "fixture-grok-preview-access", RefreshToken = "fixture-grok-preview-token-0000", TokenExpiresAt = DateTimeOffset.UtcNow.AddDays(1).ToUnixTimeSeconds(), Enabled = true },
+                new Account { Provider = Providers.DeepSeek, Name = "DeepSeek 主号", Login = "13800006223", Password = "fixture-password", DeviceId = "fixture-device", Enabled = true }
+            ]
+        };
+        AccountDisplay.SessionQuotas[demo.Accounts[0].Id] = "240.0 Theos";
+        Set("settings", demo);
+        Call("ApplyCurrentTheme");
+        foreach (var method in new[] { "LoadSettings", "LoadAccounts", "ResetAccount", "UpdateState" }) Call(method);
+        Render("1-stopped.png");
+        Set("busy", true); Call("UpdateState");
+        Render("2-starting.png");
+        Set("busy", false);
+        Set("startFailure", "DeepAI Code 没有启用的账号，无法启动。"); Call("UpdateState");
+        Render("6-error.png");
+        Set("startFailure", null);
+
+        demo.Provider = Providers.Grok;
+        foreach (var method in new[] { "LoadSettings", "LoadAccounts", "ResetAccount" }) Call(method);
+        Pump((Task)typeof(MainWindow).GetMethod("StartServiceAsync", flags)!.Invoke(window, new object[] { false })!);
+        // Pumping the dispatcher lets WPF raise this test App's Startup, whose own window re-applies the default theme.
+        Call("ApplyCurrentTheme");
+        // Its radio buttons share the navigation group name with this unshown window.
+        Call("SelectPage", 0);
+        Call("ShowCounts", 1284L, 1261L, 23L);
+        Render("3-running.png");
+        var ring = (System.Windows.Shapes.Shape)window.FindName("CorePressRing");
+        ring.Visibility = Visibility.Visible;
+        ring.StrokeDashOffset = ring.StrokeDashArray[0] * 0.4;
+        Render("4-long-press.png");
+        ring.Visibility = Visibility.Collapsed;
+        Set("stopInProgress", true); Call("UpdateState");
+        Render("5-stopping.png");
+        Set("stopInProgress", false);
+        Pump((Task)typeof(MainWindow).GetMethod("StopServiceAsync", flags)!.Invoke(window, null)!);
+        Call("HideNotice");
+        Render("7-minimum-920x560.png", 920, 560);
+        AccountDisplay.SessionQuotas.Clear();
     }
 
     private static IEnumerable<DependencyObject> Descendants(DependencyObject node)

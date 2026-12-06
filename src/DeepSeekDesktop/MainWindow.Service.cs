@@ -18,7 +18,7 @@ public partial class MainWindow
         int stops = stopRequests;
         AccountEditorCard.Visibility = Visibility.Collapsed;
         UpdateEmptyAccountsVisibility();
-        busy = true; UpdateState(); TotalCount.Text = SuccessCount.Text = FailedCount.Text = "0"; requestPulses.Reset();
+        busy = true; UpdateState(); ShowCounts(0, 0, 0); requestPulses.Reset();
         try
         {
             await engine.StartAsync(settings);
@@ -115,10 +115,9 @@ public partial class MainWindow
         try
         {
             var stats = await engine.AdminAsync("stats");
-            TotalCount.Text = Number(stats, "total_requests");
-            SuccessCount.Text = Number(stats, "success_requests");
-            FailedCount.Text = Number(stats, "failed_requests");
-            var (requests, failures) = requestPulses.Observe(Count(stats, "total_requests"), Count(stats, "failed_requests"));
+            long total = Count(stats, "total_requests"), failed = Count(stats, "failed_requests");
+            ShowCounts(total, Count(stats, "success_requests"), failed);
+            var (requests, failures) = requestPulses.Observe(total, failed);
             if (requests > 0) RequestPulse(requests, failures);
             var status = await engine.AdminAsync("status");
             if (engine.IsRunning && !stopInProgress)
@@ -140,8 +139,6 @@ public partial class MainWindow
         }
         finally { polling = false; }
     }
-
-    private static string Number(JsonElement element, string key) => element.TryGetProperty(key, out var value) ? value.ToString() : "0";
 
     private static long Count(JsonElement element, string key) =>
         element.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out long count) ? count : 0;

@@ -225,4 +225,20 @@ Check(pulses.Observe(9, 1) == (6, 1), "Failures must be reported with the reques
 Check(pulses.Observe(2, 0) == (0, 0) && pulses.Observe(4, 1) == (2, 1), "Counters that restart must rebase without a pulse.");
 pulses.Reset();
 Check(pulses.Observe(1, 0) == (1, 0), "A new service session must count from zero.");
+
+// Core card looks (§5.2): one lit, breathing, spinning state; the others still.
+var looks = Enum.GetValues<ServiceVisual>().ToDictionary(v => v, CoreLook.Of);
+Check(looks[ServiceVisual.Stopped] is { Off: 1, Fault: 0, Halo: 0, Ring: 0.4, Label: "CORE · OFFLINE", Breathe: false, Spin: false, Shake: false }, "Stopped must show the grey, still orb.");
+Check(looks[ServiceVisual.Starting] is { Off: 0, Dim: > 0, Halo: 0.5, BreatheFast: true, SpinFast: true, Breathe: false, Spin: false, Label: "CORE · BOOTING" }, "Starting must breathe and spin fast at half glow.");
+Check(looks[ServiceVisual.Running] is { Off: 0, Dim: 0, Halo: 1, Ring: 1, Breathe: true, Spin: true, BreatheFast: false, SpinFast: false, Label: "CORE · ONLINE", LabelBrush: "EpAccentText" }, "Running must be fully lit, breathing slowly with the ring turning.");
+Check(looks[ServiceVisual.Stopping] is { Off: 1, Halo: 0, Breathe: false, Spin: false, Label: "CORE · SHUTDOWN" }, "Stopping must dim and stop moving.");
+Check(looks[ServiceVisual.Error] is { Fault: 1, HaloFault: > 0, RingBrush: "EpErrDot", LabelBrush: "EpErrText", Shake: true, Breathe: false, Spin: false, Label: "CORE · FAULT" }, "A failed start must turn rose and shake once.");
+Check(looks.Values.All(l => (l.Breathe ? 1 : 0) + (l.BreatheFast ? 1 : 0) <= 1 && (l.Spin ? 1 : 0) + (l.SpinFast ? 1 : 0) <= 1), "At most one breath and one spin may run at a time.");
+Check(looks[ServiceVisual.Running].Hint.Contains("长按") && looks[ServiceVisual.Running].OrbName.Contains("长按") && looks[ServiceVisual.Stopped].OrbName.Contains("启动"), "The orb must tell how it starts and stops the service.");
+
+// Counter bars: full request bar once anything was asked, shares for the others with a 2% floor.
+Check(CountBars.Of(0, 0, 0) == (0, 0, 0), "Without requests all bars must be empty.");
+Check(CountBars.Of(200, 190, 10) == (1, 0.95, 0.05), "Bars must show each count's share of all requests.");
+Check(CountBars.Of(1000, 1000, 0) == (1, 1, 0.02) && CountBars.Of(1000, 1, 0).Success == 0.02, "Small shares must still show a sliver.");
+Check(CountBars.Of(5, 9, -1) == (1, 1, 0.02), "Out-of-range counts must stay within the bar.");
 Console.WriteLine($"PASS: {assertions} core checks");

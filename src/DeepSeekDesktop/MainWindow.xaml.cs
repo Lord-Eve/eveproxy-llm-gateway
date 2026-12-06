@@ -54,6 +54,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     {
         InitializeComponent();
         Motion = new MotionHost(this);
+        InitializeCore();
         FitToWorkArea();
         ApplyCurrentTheme();
         LoadSettings();
@@ -274,6 +275,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             BuddyModelsStatus.Text = ProviderTexts.InitialModelCatalogStatus(settings.Provider);
 
         PortBox.Text = settings.Port.ToString();
+        StatusEndpoint.Text = $"127.0.0.1:{settings.Port}";
         QuotaBox.Text = settings.HourlyQuota.ToString();
         AccountDisplay.CurrentHourlyQuota = settings.HourlyQuota;
         if (AccountList.Items.Count > 0) RefreshAccountBadges();
@@ -340,8 +342,6 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         LoadAccounts();
     }
 
-    private void Tell(string text) => Notice.Text = text;
-
     private void Error(Exception ex)
     {
         var safe = LogRedactor.Redact(ex.Message, settings, "");
@@ -403,6 +403,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             : busy ? "正在连接上游并初始化账号，最长等待 3 分钟；可随时停止。"
             : startFailure != null ? startFailure + " 修正后可点击“启动服务”重试。"
             : "服务已停止，账号和连接设置可修改。";
+        ServiceDetail.ToolTip = ServiceDetail.Text;
         tray?.SetStatus(ServiceStatus.Text);
 
         // The visual state follows the checks above; the window's ServiceStates group switches every part that shows it.
@@ -411,6 +412,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         {
             appliedVisual = visual;
             VisualStateManager.GoToElementState(ShellRoot, "Service" + visual, IsVisible);
+            ApplyCoreVisual(visual, Motion.IsActive);
         }
     }
 
@@ -427,6 +429,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         StatusPill.SetResourceReference(Border.BorderBrushProperty, tone + "Border");
         StatusDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, tone + "Dot");
         ServiceStatus.SetResourceReference(TextBlock.ForegroundProperty, tone + "Text");
+        ServiceDetail.SetResourceReference(TextBlock.ForegroundProperty, tone + "Text");
     }
 
     internal void SelectPage(int index)

@@ -15,6 +15,40 @@ public static class ServiceVisuals
         : ServiceVisual.Stopped;
 }
 
+// How the core card shows a service state (§5.2): layer opacities over the lit orb, the dashed ring, the label and
+// the hint, and which loops run. Brush names are theme resource keys.
+public sealed record CoreLook(
+    double Off, double Fault, double Dim, double Halo, double HaloFault, double Ring, string RingBrush,
+    string Label, string LabelBrush, string Hint, string OrbName,
+    bool Breathe, bool BreatheFast, bool Spin, bool SpinFast, bool Shake)
+{
+    public static CoreLook Of(ServiceVisual visual) => visual switch
+    {
+        ServiceVisual.Starting => new(0, 0, 0.08, 0.5, 0, 0.8, "EpRing", "CORE · BOOTING", "EpBusyText", "正在拉起网关…", "核心光球：正在启动服务",
+            Breathe: false, BreatheFast: true, Spin: false, SpinFast: true, Shake: false),
+        ServiceVisual.Running => new(0, 0, 0, 1, 0, 1, "EpRing", "CORE · ONLINE", "EpAccentText", "长按光球 0.6 秒停止服务", "核心光球：长按 0.6 秒停止服务",
+            Breathe: true, BreatheFast: false, Spin: true, SpinFast: false, Shake: false),
+        ServiceVisual.Stopping => new(1, 0, 0, 0, 0, 0.4, "EpRing", "CORE · SHUTDOWN", "EpBusyText", "正在停止…", "核心光球：正在停止服务",
+            Breathe: false, BreatheFast: false, Spin: false, SpinFast: false, Shake: false),
+        ServiceVisual.Error => new(0, 1, 0, 0, 0.7, 0.7, "EpErrDot", "CORE · FAULT", "EpErrText", "启动未成功，单击光球重试", "核心光球：单击重新启动服务",
+            Breathe: false, BreatheFast: false, Spin: false, SpinFast: false, Shake: true),
+        _ => new(1, 0, 0, 0, 0, 0.4, "EpRing", "CORE · OFFLINE", "EpTertiary", "单击光球或「启动服务」开始", "核心光球：单击启动服务",
+            Breathe: false, BreatheFast: false, Spin: false, SpinFast: false, Shake: false)
+    };
+}
+
+// Request, success and failure bars under the counters: the request bar is full once anything was requested,
+// the others show their share of all requests and never less than 2% (§5.2).
+public static class CountBars
+{
+    public static (double Total, double Success, double Failed) Of(long total, long success, long failed)
+    {
+        if (total <= 0) return (0, 0, 0);
+        double Share(long part) => Math.Max(0.02, Math.Min(1, (double)Math.Max(0, part) / total));
+        return (1, Share(success), Share(failed));
+    }
+}
+
 // The engine only reports running totals every poll; this turns them into "requests since the last poll".
 public sealed class RequestPulseTracker
 {

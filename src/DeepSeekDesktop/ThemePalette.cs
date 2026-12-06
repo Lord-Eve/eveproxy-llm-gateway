@@ -166,6 +166,62 @@ internal static class ThemePalette
         foreach (var (provider, color) in ChannelColors)
             resources["EpChip." + provider] = Solid(color);
         resources["EpChipInk"] = Solid(0xFF172554);
+
+        // Glass panel edge: the top pixel row carries the highlight, the rest of the outline the panel border.
+        resources["EpGlassEdge"] = Edge(dark ? 0x0FFFFFFF : 0xE6FFFFFF, dark ? 0x2993C5FD : 0x8C93C5FD);
+
+        // Core orb layers (§5.2). The lit orb is the same in both themes; the off and fault layers replace the
+        // prototype's CSS filters (grayscale / brightness / contrast, hue shift to rose) with fixed gradients.
+        resources["EpOrbBrush"] = Orb(0xFFFFFFFF, 0xFFEEF6FF, 0xFFBFDBFE, 0xFF60A5FA, 0xFF2563EB, 0xFF1E40AF);
+        resources["EpOrbOffBrush"] = dark
+            ? Orb(0xFF808080, 0xFF7A7B7C, 0xFF696C71, 0xFF474F5A, 0xFF283041, 0xFF1C202E)
+            : Orb(0xFFDFDFDF, 0xFFDFDFDF, 0xFFCCCFD3, 0xFF97A0AA, 0xFF666E7E, 0xFF505462);
+        resources["EpOrbFaultBrush"] = Orb(0xFFFFFFFF, 0xFFFFF1F3, 0xFFFECDD3, 0xFFFB7185, 0xFFE11D48, 0xFF9F1239);
+        resources["EpOrbShade"] = dark ? Shade(0xFF0A1022, 0xB3, from: 0.40) : Shade(0xFF172554, 0x4D, from: 0.45);
+        resources["EpOrbHalo"] = Halo(dark ? 0xA693C5FD : 0x9960A5FA);
+        resources["EpOrbHaloFault"] = Halo(0x73F43F5E);
+    }
+
+    // The orb gradient: a circle centred at (36%, 30%) reaching the far corner of the box, like CSS
+    // radial-gradient(circle at 36% 30%, …), with stops at 0, 12, 30, 58, 82 and 100%.
+    private static RadialGradientBrush Orb(params uint[] colors)
+    {
+        double[] offsets = [0, 0.12, 0.30, 0.58, 0.82, 1.0];
+        var brush = new RadialGradientBrush { Center = new Point(0.36, 0.30), GradientOrigin = new Point(0.36, 0.30), RadiusX = 0.948, RadiusY = 0.948 };
+        for (int i = 0; i < offsets.Length; i++) brush.GradientStops.Add(new GradientStop(Argb(colors[i]), offsets[i]));
+        brush.Freeze();
+        return brush;
+    }
+
+    // Inner shadow towards the lower right, drawn over the orb instead of an inset box-shadow.
+    private static RadialGradientBrush Shade(uint rgb, byte alpha, double from)
+    {
+        var color = Argb(rgb);
+        var brush = new RadialGradientBrush { Center = new Point(0.36, 0.30), GradientOrigin = new Point(0.36, 0.30), RadiusX = 0.948, RadiusY = 0.948 };
+        brush.GradientStops.Add(new GradientStop(Color.FromArgb(0, color.R, color.G, color.B), from));
+        brush.GradientStops.Add(new GradientStop(Color.FromArgb(alpha, color.R, color.G, color.B), 0.80));
+        brush.Freeze();
+        return brush;
+    }
+
+    // Soft light around the orb, drawn by a larger ellipse behind it rather than a DropShadowEffect (§9).
+    private static RadialGradientBrush Halo(uint argb)
+    {
+        var color = Argb(argb);
+        var brush = new RadialGradientBrush();
+        brush.GradientStops.Add(new GradientStop(color, 0));
+        brush.GradientStops.Add(new GradientStop(color, 0.58));
+        brush.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(color.A * 0.45), color.R, color.G, color.B), 0.72));
+        brush.GradientStops.Add(new GradientStop(Color.FromArgb(0, color.R, color.G, color.B), 1));
+        brush.Freeze();
+        return brush;
+    }
+
+    private static LinearGradientBrush Edge(uint highlight, uint border)
+    {
+        var brush = new LinearGradientBrush(Argb(highlight), Argb(border), new Point(0, 0), new Point(0, 2)) { MappingMode = BrushMappingMode.Absolute };
+        brush.Freeze();
+        return brush;
     }
 
     internal static Color Argb(uint value) =>

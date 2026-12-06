@@ -1,0 +1,224 @@
+using System;
+using System.ComponentModel;
+using System.Globalization;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Shapes;
+using System.Windows.Threading;
+using DeepSeekDesktop.Core;
+
+namespace DeepSeekDesktop;
+
+// The core card (§5.2): the orb follows the service state, single-click starts a stopped service, and a 0.6 s long
+// press stops a running one. Also the counters under it and the toast for short notices.
+public partial class MainWindow
+{
+    private MotionLoop? breatheLoop, breatheFastLoop, spinLoop, spinFastLoop;
+    private readonly DispatcherTimer orbPressTimer = new();
+    private readonly DispatcherTimer noticeTimer = new();
+    private bool orbPressFired;
+
+    private void InitializeCore()
+    {
+        breatheLoop = Motion.Register(Breathe(TimeSpan.FromSeconds(1.5)), OrbBody);
+        breatheFastLoop = Motion.Register(Breathe(TimeSpan.FromSeconds(0.45)), OrbBody);
+        spinLoop = Motion.Register(Spin(TimeSpan.FromSeconds(60)), CoreRing);
+        spinFastLoop = Motion.Register(Spin(TimeSpan.FromSeconds(6)), CoreRing);
+        orbPressTimer.Interval = Token<Duration>("Dur.LongPress").TimeSpan;
+        orbPressTimer.Tick += OrbPressElapsed;
+        // Releasing the button, or dragging the pointer off the orb, ends the press before the stop fires.
+        DependencyPropertyDescriptor.FromProperty(ButtonBase.IsPressedProperty, typeof(Button))
+            .AddValueChanged(CoreOrb, (_, _) => { if (!CoreOrb.IsPressed) EndOrbPress(); });
+        noticeTimer.Tick += (_, _) => HideNotice();
+    }
+
+    private T Token<T>(string key) => (T)FindResource(key);
+
+    // Orb scale 0.98 ↔ 1.03 (§8); the full breath is twice the half period given here.
+    private Storyboard Breathe(TimeSpan half)
+    {
+        var board = new Storyboard();
+        foreach (string axis in new[] { "ScaleX", "ScaleY" })
+        {
+            var animation = new DoubleAnimation(0.98, 1.03, half)
+            {
+                AutoReverse = true,
+                RepeatBehavior = RepeatBehavior.Forever,
+                EasingFunction = Token<IEasingFunction>("Ease.Float")
+            };
+            Storyboard.SetTarget(animation, OrbBody);
+            Storyboard.SetTargetProperty(animation, new PropertyPath($"(UIElement.RenderTransform).(TransformGroup.Children)[0].(ScaleTransform.{axis})"));
+            board.Children.Add(animation);
+        }
+        return board;
+    }
+
+    private Storyboard Spin(TimeSpan turn)
+    {
+        var animation = new DoubleAnimation(0, 360, turn) { RepeatBehavior = RepeatBehavior.Forever };
+        Storyboard.SetTarget(animation, CoreRing);
+        Storyboard.SetTargetProperty(animation, new PropertyPath("(UIElement.RenderTransform).(RotateTransform.Angle)"));
+        return new Storyboard { Children = { animation } };
+    }
+
+    // Moves the card to a state. Off screen (hidden, minimized, or Windows animations off) it jumps straight there.
+    private void ApplyCoreVisual(ServiceVisual visual, bool animate)
+    {
+        var look = CoreLook.Of(visual);
+        Fade(OrbOff, look.Off, animate);
+        Fade(OrbFault, look.Fault, animate);
+        Fade(OrbDim, look.Dim, animate);
+        Fade(CoreHalo, look.Halo, animate);
+        Fade(CoreHaloFault, look.HaloFault, animate);
+        Fade(CoreRing, look.Ring, animate);
+        CoreRing.SetResourceReference(Shape.StrokeProperty, look.RingBrush);
+        CoreStateLabel.Text = look.Label;
+        CoreStateLabel.SetResourceReference(TrackedText.ForegroundProperty, look.LabelBrush);
+        CoreHint.Text = look.Hint;
+        AutomationProperties.SetName(CoreOrb, look.OrbName);
+        if (look.Breathe) breatheLoop!.Play(); else breatheLoop!.Stop();
+        if (look.BreatheFast) breatheFastLoop!.Play(); else breatheFastLoop!.Stop();
+        if (look.Spin) spinLoop!.Play(); else spinLoop!.Stop();
+        if (look.SpinFast) spinFastLoop!.Play(); else spinFastLoop!.Stop();
+        if (look.Shake && animate) Shake();
+        if (visual != ServiceVisual.Running) EndOrbPress();
+    }
+
+    private void Fade(UIElement element, double to, bool animate)
+    {
+        if (!animate)
+        {
+            element.BeginAnimation(OpacityProperty, null);
+            element.Opacity = to;
+            return;
+        }
+        element.BeginAnimation(OpacityProperty, new DoubleAnimation(to, Token<Duration>("Dur.Reveal")) { EasingFunction = Token<IEasingFunction>("EaseFn.Enter") },
+            HandoffBehavior.SnapshotAndReplace);
+    }
+
+    // One sideways shake on a failed start: ±4 px, 300 ms, no overshoot (§8).
+    private void Shake()
+    {
+        var shake = (TranslateTransform)((TransformGroup)OrbBody.RenderTransform).Children[1];
+        var frames = new DoubleAnimationUsingKeyFrames { Duration = Token<Duration>("Dur.Shake") };
+        frames.KeyFrames.Add(new LinearDoubleKeyFrame(-4, KeyTime.FromPercent(0.25)));
+        frames.KeyFrames.Add(new LinearDoubleKeyFrame(4, KeyTime.FromPercent(0.75)));
+        frames.KeyFrames.Add(new LinearDoubleKeyFrame(0, KeyTime.FromPercent(1)));
+        frames.Completed += (_, _) => shake.BeginAnimation(TranslateTransform.XProperty, null);
+        shake.BeginAnimation(TranslateTransform.XProperty, frames);
+    }
+
+    private void CoreOrb_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        orbPressFired = false;
+        if (ServiceState != ServiceVisual.Running || !StopButton.IsEnabled) return;
+        double length = CorePressRing.StrokeDashArray[0];
+        CorePressRing.Visibility = Visibility.Visible;
+        CorePressRing.BeginAnimation(Shape.StrokeDashOffsetProperty, new DoubleAnimation(length, 0, Token<Duration>("Dur.PressRing")));
+        orbPressTimer.Start();
+    }
+
+    private void OrbPressElapsed(object? sender, EventArgs e)
+    {
+        bool held = CoreOrb.IsPressed && ServiceState == ServiceVisual.Running && StopButton.IsEnabled;
+        EndOrbPress();
+        if (!held) return;
+        orbPressFired = true;
+        _ = StopServiceAsync();
+    }
+
+    private void EndOrbPress()
+    {
+        orbPressTimer.Stop();
+        CorePressRing.BeginAnimation(Shape.StrokeDashOffsetProperty, null);
+        CorePressRing.Visibility = Visibility.Collapsed;
+    }
+
+    // Keyboard users and single clicks: start when stopped; while running only explain the long press,
+    // so a stray click never stops the service.
+    private void CoreOrb_Click(object sender, RoutedEventArgs e)
+    {
+        // The mouse release that ends a completed long press is not a click; a later keyboard press is.
+        if (orbPressFired)
+        {
+            orbPressFired = false;
+            if (InputManager.Current.MostRecentInputDevice is MouseDevice) return;
+        }
+        switch (ServiceState)
+        {
+            case ServiceVisual.Stopped or ServiceVisual.Error when StartButton.IsEnabled:
+                _ = StartServiceAsync(true);
+                break;
+            case ServiceVisual.Stopped or ServiceVisual.Error:
+                Tell("请先完成当前登录、查询或更新，再启动服务。");
+                break;
+            case ServiceVisual.Running:
+                Tell("长按光球 0.6 秒可停止服务");
+                break;
+        }
+    }
+
+    private void ShowCounts(long total, long success, long failed)
+    {
+        TotalCount.Text = total.ToString("N0", CultureInfo.InvariantCulture);
+        SuccessCount.Text = success.ToString("N0", CultureInfo.InvariantCulture);
+        FailedCount.Text = failed.ToString("N0", CultureInfo.InvariantCulture);
+        var bars = CountBars.Of(total, success, failed);
+        SetBar(TotalBar, bars.Total);
+        SetBar(SuccessBar, bars.Success);
+        SetBar(FailedBar, bars.Failed);
+    }
+
+    private void SetBar(FrameworkElement bar, double value)
+    {
+        var scale = (ScaleTransform)bar.RenderTransform;
+        if (!Motion.IsActive)
+        {
+            scale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            scale.ScaleX = value;
+            return;
+        }
+        scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(value, TimeSpan.FromMilliseconds(600)) { EasingFunction = Token<IEasingFunction>("EaseFn.Standard") },
+            HandoffBehavior.SnapshotAndReplace);
+    }
+
+    // Short notices rise in above the status bar and leave on their own; longer ones stay a little longer.
+    private void Tell(string text)
+    {
+        Notice.Text = text;
+        noticeTimer.Stop();
+        noticeTimer.Interval = TimeSpan.FromSeconds(Math.Clamp(Token<Duration>("Dur.Toast.Dwell").TimeSpan.TotalSeconds + Math.Max(0, text.Length - 24) * 0.06, 2.4, 8));
+        var rise = (TranslateTransform)NoticeToast.RenderTransform;
+        if (Motion.IsActive)
+        {
+            var enter = Token<IEasingFunction>("EaseFn.Enter");
+            NoticeToast.BeginAnimation(OpacityProperty, new DoubleAnimation(1, Token<Duration>("Dur.Card")) { EasingFunction = enter }, HandoffBehavior.SnapshotAndReplace);
+            rise.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(8, 0, Token<Duration>("Dur.Card")) { EasingFunction = enter });
+        }
+        else
+        {
+            NoticeToast.BeginAnimation(OpacityProperty, null);
+            rise.BeginAnimation(TranslateTransform.YProperty, null);
+            NoticeToast.Opacity = 1;
+        }
+        noticeTimer.Start();
+    }
+
+    private void HideNotice()
+    {
+        noticeTimer.Stop();
+        if (Motion.IsActive)
+            NoticeToast.BeginAnimation(OpacityProperty, new DoubleAnimation(0, Token<Duration>("Dur.Card.Exit")) { EasingFunction = Token<IEasingFunction>("EaseFn.Exit") },
+                HandoffBehavior.SnapshotAndReplace);
+        else
+        {
+            NoticeToast.BeginAnimation(OpacityProperty, null);
+            NoticeToast.Opacity = 0;
+        }
+    }
+}
