@@ -1,5 +1,9 @@
 # 更新记录
 
+## 未发布
+
+- GitHub 仓库由 `Lord-Eve/deepseek-desktop` 改名为 `Lord-Eve/eveproxy-llm-gateway`，软件内检查更新与下载更新包改从新地址获取，仓库地址在源码中只定义一处（`UpdateFeed.Repository`）；已安装的旧版本仍通过 GitHub 的仓库跳转检查和下载更新。发布包名 `DeepSeekDesktop-{版本}-win-x64.zip`、可执行文件名与 `%LOCALAPPDATA%\DeepSeekDesktop` 数据目录保持不变。
+
 ## 1.0.3 — 2026-12-05
 
 - 新增形式化验证（`verification/`）：用 Lean 4 证明工程分层、本地 API 信任边界（仅回环监听、先鉴权再处理、管理凭据与本地 Key 分离）、软件内更新不会触及 `settings.dpapi` 且安装目录与更新会话互不重叠、更新包条目无法逃逸暂存目录，代码事实由脚本从工程与源码提取并在 CI 中校验一致；用 TLA+ 穷举检查服务启停与状态记忆、三进程更新与回滚、清言调度与会话续接。

@@ -2,7 +2,7 @@
 
 ## v1.0.3 形式化验证与端到端界面检查
 
-2026-12-05，GitHub Actions 对分支 `claude/inspiring-dirac-dxs3cc` 通过（[Windows CI 记录](https://github.com/Lord-Eve/deepseek-desktop/actions/runs/47483323320)）：`windows-latest` 上 21 项发布流程场景、118 项核心检查、15 项 Windows 原生检查、18 项引擎契约检查、100 项清言网关检查、53 项 Grok 检查、282 项 Buddy 检查、168 项 DeepAI Code 检查、139 项 WPF 界面检查、32 项更新检查，以及新增的 302 项端到端界面检查（直接驱动待打包目录中的 `DeepSeekDesktop.exe` 1.0.2；“不监听非回环地址”按 runner 的每个网卡地址各检查一次，总数随环境略有变化）；`ubuntu-latest` 上 Lean 4.36.0 检查 75 条定理（其中 30 条针对从工程与源码提取的事实）与 7 个 TLC 模型配置（`QingyanScheduler` 343,136 个状态、`ServiceLifecycle` 5,722 个状态、`UpdateInstall` 84 个状态全部性质成立，另外 4 个预期违反的配置均按预期找到反例）。端到端检查使用临时数据目录、虚构凭据、空闲回环端口与伪造 `gh`，不连接上游、不读取用户设置；剪贴板仅在 CI 中写入。
+2026-12-05，GitHub Actions 对分支 `claude/inspiring-dirac-dxs3cc` 通过（[Windows CI 记录](https://github.com/Lord-Eve/eveproxy-llm-gateway/actions/runs/47483323320)）：`windows-latest` 上 21 项发布流程场景、118 项核心检查、15 项 Windows 原生检查、18 项引擎契约检查、100 项清言网关检查、53 项 Grok 检查、282 项 Buddy 检查、168 项 DeepAI Code 检查、139 项 WPF 界面检查、32 项更新检查，以及新增的 302 项端到端界面检查（直接驱动待打包目录中的 `DeepSeekDesktop.exe` 1.0.2；“不监听非回环地址”按 runner 的每个网卡地址各检查一次，总数随环境略有变化）；`ubuntu-latest` 上 Lean 4.36.0 检查 75 条定理（其中 30 条针对从工程与源码提取的事实）与 7 个 TLC 模型配置（`QingyanScheduler` 343,136 个状态、`ServiceLifecycle` 5,722 个状态、`UpdateInstall` 84 个状态全部性质成立，另外 4 个预期违反的配置均按预期找到反例）。端到端检查使用临时数据目录、虚构凭据、空闲回环端口与伪造 `gh`，不连接上游、不读取用户设置；剪贴板仅在 CI 中写入。
 
 形式化验证发现并修复：清言“复用网页会话”在续接请求排队期间被取消、或两次相同请求得到相同回复时遗留无人删除的网页会话（TLA+ 给出 8 步反例，`GatewayChecks` 新增回归）；更新包校验遗漏 Windows 保留设备名 `COM¹²³`、`LPT¹²³`（Lean 判定事实不符合 Microsoft 文档列表，`UpdateChecks` 新增用例）。端到端检查发现并修复：主内容区四个页面对 UI 自动化完全不可见（CI 打印的自动化树中页面区域为空的 `Tab` 元素），侧栏导航与清言开关无法通过自动化“选择/切换”操作，标题栏最小化、最大化、关闭按钮及多个图标按钮、输入框没有无障碍名称。
 
@@ -112,7 +112,7 @@ WPF 检查不触发 Loaded 或加载真实配置；Windows 存储检查使用独
 
 2026-10-20，基线 `b72864a` 已在 GitHub 的托管 Windows runner 上完成检查和自包含打包。
 
-[Windows CI 完整记录](https://github.com/Lord-Eve/deepseek-desktop/actions/runs/39366023725)
+[Windows CI 完整记录](https://github.com/Lord-Eve/eveproxy-llm-gateway/actions/runs/39366023725)
 
 | 检查 | 实际结果 |
 |---|---|
@@ -123,7 +123,7 @@ WPF 检查不触发 Loaded 或加载真实配置；Windows 存储检查使用独
 
 协议检查仅连接本地假上游，没有使用真实 DeepSeek 账号。此记录也不代表完成了 Win11 窗口、托盘、多显示器 DPI、账号跨时段可用性或四个目标客户端的人工验收。
 
-每次 tag 发布会针对该 tag 重新执行相同检查与构建；最终发布结果以 [Release workflow](https://github.com/Lord-Eve/deepseek-desktop/actions/workflows/release.yml) 对应 tag 的执行记录为准。
+每次 tag 发布会针对该 tag 重新执行相同检查与构建；最终发布结果以 [Release workflow](https://github.com/Lord-Eve/eveproxy-llm-gateway/actions/workflows/release.yml) 对应 tag 的执行记录为准。
 
 ## v0.1.1 本机修复验证
 

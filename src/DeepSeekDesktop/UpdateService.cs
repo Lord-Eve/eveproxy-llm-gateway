@@ -51,7 +51,7 @@ internal static class UpdateService
     {
         using var download = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         // Stall detection ends hung connections, so the overall limit only bounds very slow but steady downloads.
-        var task = UpdateChecker.RunGhAsync(new[] { "release", "download", "v" + release.Version, "--repo", "Lord-Eve/deepseek-desktop", "--pattern", release.PackageName, "--pattern", release.PackageName + ".sha256", "--dir", session }, TimeSpan.FromMinutes(60), download.Token, proxyUrl);
+        var task = UpdateChecker.RunGhAsync(new[] { "release", "download", "v" + release.Version, "--repo", UpdateFeed.Repository, "--pattern", release.PackageName, "--pattern", release.PackageName + ".sha256", "--dir", session }, TimeSpan.FromMinutes(60), download.Token, proxyUrl);
         string package = Path.Combine(session, release.PackageName);
         var watch = new DownloadWatch(StallLimit);
         bool stalled = false;

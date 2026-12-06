@@ -3,8 +3,8 @@
   <h1>EveProxy</h1>
   <p>面向 Windows 11 x64 的本地多通道 AI 接口网关，在 <code>127.0.0.1</code> 提供统一的 OpenAI 兼容 API</p>
   <p>
-    <a href="https://github.com/Lord-Eve/deepseek-desktop/actions/workflows/windows.yml"><img src="https://github.com/Lord-Eve/deepseek-desktop/actions/workflows/windows.yml/badge.svg" alt="Windows build and checks" /></a>
-    <a href="https://github.com/Lord-Eve/deepseek-desktop/releases"><img src="https://img.shields.io/github/v/release/Lord-Eve/deepseek-desktop?label=release" alt="Release" /></a>
+    <a href="https://github.com/Lord-Eve/eveproxy-llm-gateway/actions/workflows/windows.yml"><img src="https://github.com/Lord-Eve/eveproxy-llm-gateway/actions/workflows/windows.yml/badge.svg" alt="Windows build and checks" /></a>
+    <a href="https://github.com/Lord-Eve/eveproxy-llm-gateway/releases"><img src="https://img.shields.io/github/v/release/Lord-Eve/eveproxy-llm-gateway?label=release" alt="Release" /></a>
     <img src="https://img.shields.io/badge/platform-Windows%2011%20x64-4263EB" alt="Windows 11 x64" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="GPL-3.0" /></a>
   </p>
@@ -56,7 +56,7 @@ Exa MCP 等外部工具统一由接入客户端自身托管和执行；EveProxy 
 
 ## 快速上手
 
-1. 前往 [Releases](https://github.com/Lord-Eve/deepseek-desktop/releases) 下载最新的 `DeepSeekDesktop-{版本}-win-x64.zip`，完整解压到当前用户可写的固定目录，运行 `DeepSeekDesktop.exe`（不要单独移走主程序，同级 `engine/` 目录需保留在原位）。
+1. 前往 [Releases](https://github.com/Lord-Eve/eveproxy-llm-gateway/releases) 下载最新的 `DeepSeekDesktop-{版本}-win-x64.zip`，完整解压到当前用户可写的固定目录，运行 `DeepSeekDesktop.exe`（不要单独移走主程序，同级 `engine/` 目录需保留在原位）。
 2. 在左侧`通道与账号`选择要使用的服务通道，点击`+ 添加账号`完成官方浏览器授权或填入凭据。各通道取凭据的具体步骤与上游限制可直接展开界面底部的`凭据获取方式与协议边界`查看。
 3. 点击右上角`启动服务`。状态变为运行中后，点击顶栏的`复制地址`与`复制 Key`填入客户端；也可切到`接入与测试`页先点`探测 /v1/models（不发对话）`，再按需点`发送测试消息`实测真实回复。
 
