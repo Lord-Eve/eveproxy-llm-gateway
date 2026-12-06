@@ -8,6 +8,40 @@ internal static class ProviderTexts
     // Default channel order; the list on screen follows Settings.ProviderOrder.
     public static IReadOnlyList<string> OrderedProviders => Providers.DefaultOrder;
 
+    // Second line of a channel row: how its accounts sign in.
+    public static string LoginSummary(string provider) => provider switch
+    {
+        Providers.Qingyan => "refresh_token · 多账号并行",
+        Providers.Grok => "xAI 官方页 PKCE 登录",
+        Providers.CodeBuddy => "微信 / 手机号登录",
+        Providers.WorkBuddy => "Google 账号登录",
+        Providers.DeepAi => "OAuth / PKCE 或 Api-Key",
+        _ => "邮箱 / 手机号 + 密码"
+    };
+
+    // Second line of a row: the sign-in method, or for the active channel what the service is doing with it (§5.3).
+    // A failed start in this program is an automatic start, whose reason varies, so the row points to the status bar.
+    public static string ChannelSubtitle(string provider, bool hasAccounts, bool active, ServiceVisual visual) =>
+        !active ? LoginSummary(provider) + (hasAccounts ? "" : " · 尚无账号")
+        : visual switch
+        {
+            ServiceVisual.Running => "当前服务通道 · 运行中",
+            ServiceVisual.Starting => "正在启动…",
+            ServiceVisual.Stopping => "正在停止…",
+            ServiceVisual.Error => "启动未成功 · 原因见状态栏",
+            _ => "已选中 · 启动后使用此通道"
+        };
+    // The sign-in method inside a sentence, for the empty-account card.
+    public static string LoginShort(string provider) => provider switch
+    {
+        Providers.Qingyan => "浏览器提取的 refresh_token",
+        Providers.Grok => "xAI 官方页登录",
+        Providers.CodeBuddy => "微信或手机号",
+        Providers.WorkBuddy => "Google 账号",
+        Providers.DeepAi => "浏览器 OAuth 或 Api-Key",
+        _ => "邮箱或手机号与密码"
+    };
+
     public static string ProtocolSummary(string provider) => provider switch
     {
         Providers.DeepAi => "Chat Completions · Responses · Function Tools · 按需查额度",

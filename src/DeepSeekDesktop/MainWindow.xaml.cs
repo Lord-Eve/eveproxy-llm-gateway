@@ -55,6 +55,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         InitializeComponent();
         Motion = new MotionHost(this);
         InitializeCore();
+        InitializeChannels();
         FitToWorkArea();
         ApplyCurrentTheme();
         LoadSettings();
@@ -216,15 +217,12 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         loadingProvider = true;
         try
         {
-            var items = settings.ProviderOrder
-                .Select(p => new ProviderChannelItem(
-                    p,
-                    Providers.DisplayName(p),
-                    settings.Accounts.Count(a => a.Provider == p && a.Enabled),
-                    p == settings.Provider))
-                .ToArray();
+            var items = BuildChannelItems();
             ProviderBox.ItemsSource = items;
-            ProviderBox.SelectedItem = items.FirstOrDefault(i => i.IsActive) ?? items[0];
+            var active = items.FirstOrDefault(i => i.IsActive) ?? items[0];
+            ProviderBox.SelectedItem = active;
+            ChannelTag.Text = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"CHANNEL {active.Position:00} /{items.Length:00}");
+            liveLoopsPending = true;
         }
         finally { loadingProvider = prev; }
     }
@@ -271,6 +269,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         ModelHint.Text = ProviderTexts.ModelHint(settings);
         StartupHint.Text = ProviderTexts.StartupHint(settings.Provider);
         GuideStepsText.Text = ProviderTexts.GuideSteps(settings.Provider);
+        EmptyAccountsText.Text = $"这个通道还没有账号。点击下方「+ 添加首个账号」，用{ProviderTexts.LoginShort(settings.Provider)}完成授权后即可启动。";
         if ((buddy || deepAi) && !buddyModels.ContainsKey(BuddyModelCacheKey()))
             BuddyModelsStatus.Text = ProviderTexts.InitialModelCatalogStatus(settings.Provider);
 
@@ -404,6 +403,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             : startFailure != null ? startFailure + " 修正后可点击“启动服务”重试。"
             : "服务已停止，账号和连接设置可修改。";
         ServiceDetail.ToolTip = ServiceDetail.Text;
+        StartCaption.Text = startFailure != null && !running && !busy ? "重新启动" : "启动服务";
+        StopCaption.Text = stopInProgress ? "停止中…" : "停止服务";
         tray?.SetStatus(ServiceStatus.Text);
 
         // The visual state follows the checks above; the window's ServiceStates group switches every part that shows it.
@@ -413,7 +414,10 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             appliedVisual = visual;
             VisualStateManager.GoToElementState(ShellRoot, "Service" + visual, IsVisible);
             ApplyCoreVisual(visual, Motion.IsActive);
+            if (dragging) EndChannelDrag(commit: false);
+            RefreshProviderChannelItems();
         }
+        ApplyChannelVisual();
     }
 
     // Null until the first UpdateState, so the starting state is applied too.

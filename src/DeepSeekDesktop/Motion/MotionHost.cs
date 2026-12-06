@@ -42,6 +42,12 @@ public sealed class MotionHost
         return loop;
     }
 
+    // For loops on elements that come and go, such as the live row of a list: stops the loop and forgets it.
+    public void Unregister(MotionLoop loop)
+    {
+        loop.Stop();
+        loops.Remove(loop);
+    }
     // For checks without a shown window: applies the same rules as the window events.
     internal void Simulate(bool isVisible, bool isMinimized, bool animationsEnabled)
     {
