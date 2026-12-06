@@ -34,6 +34,31 @@ structure Component where
 
 abbrev Architecture := List Component
 
+/-- `AppHostDotNetSearch`: where the application host of a framework-dependent executable looks for .NET. -/
+inductive DotnetSearch where
+  /-- The executable's own folder. -/
+  | appLocal
+  /-- `AppHostRelativeDotNet`, relative to the executable. -/
+  | appRelative
+  /-- `DOTNET_ROOT` and its variants. -/
+  | environmentVariable
+  /-- The registered and default machine-wide installations. -/
+  | global
+  deriving Repr, DecidableEq
+
+/-- How the release package publishes an executable project (`dotnet publish` in `tools/publish-windows.ps1`). -/
+structure Deployment where
+  project : String
+  /-- `SelfContained`: the executable carries its own .NET runtime. -/
+  selfContained : Bool
+  /-- `PublishSingleFile`. -/
+  singleFile : Bool
+  /-- `AppHostDotNetSearch`; empty when not set (the SDK default searches the machine). -/
+  search : List DotnetSearch
+  /-- `AppHostRelativeDotNet`, split at `\` and `/`; empty when not set. -/
+  relative : List String
+  deriving Repr, DecidableEq
+
 /-- The component with a given project name (the first one, if names were duplicated). -/
 def Architecture.lookup (arch : Architecture) (name : String) : Option Component :=
   arch.find? (·.name == name)

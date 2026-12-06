@@ -208,7 +208,8 @@ def Layout.runtime (L : Layout α) (g : List α) : Path α := L.dataRoot ++ [L.r
 /-- Every file system write, replacement or removal made by an update or by runtime cleanup. -/
 inductive Effect (α : Type) where
   /-- In the installation: replacing or creating a package file, its `.update-<guid>` temporary, deleting
-      a newly added file or stale temporary, or removing a directory the installer created. -/
+      a newly added file, a stale temporary or a private-runtime file the staged runtime lacks, or removing a
+      directory the installer created or emptied. -/
   | install (rel : Path α)
   /-- In an update session: the download, `staged`, `backup`, `plan.json`, the `ready`, `failed` and
       `complete` markers, or removing the whole session (`rel = []`). -/

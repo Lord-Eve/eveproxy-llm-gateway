@@ -12,7 +12,7 @@ public static class UpdateChecker
 {
     public static async Task<DesktopRelease> CheckAsync(CancellationToken cancellationToken = default, string proxyUrl = "")
     {
-        string json = await RunGhAsync(new[] { "api", "--hostname", "github.com", "repos/Lord-Eve/deepseek-desktop/releases?per_page=100" }, TimeSpan.FromSeconds(15), cancellationToken, proxyUrl);
+        string json = await RunGhAsync(new[] { "api", "--hostname", "github.com", "repos/" + UpdateFeed.Repository + "/releases?per_page=100" }, TimeSpan.FromSeconds(15), cancellationToken, proxyUrl);
         return UpdateFeed.Latest(json);
     }
     // gh honours the standard proxy variables; the configured proxy replaces whatever the app inherited,

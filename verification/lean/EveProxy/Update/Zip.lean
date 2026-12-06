@@ -3,8 +3,10 @@ import EveProxy.Update.Paths
 /-
   ZIP entries of an update package cannot escape the staging directory.
 
-  `UpdatePackage.ExtractVerified` replaces `\` by `/` in each entry name, strips the release prefix, splits
-  the rest on `/`, checks every part, and extracts to `Path.Combine(destination, relative)`. The part checks
+  `UpdatePackage.ReadEntries`, which reads the full package (`ExtractVerified`) and every component package
+  (`ExtractComponent`), replaces `\` by `/` in each entry name, strips the release prefix, splits the rest on
+  `/`, checks every part (`CheckRelative`, which also checks every path of the release manifest), and the
+  entry is extracted to `Path.Combine(destination, relative)`. The part checks
   are a mirror of the C# code whose constants (forbidden characters, control threshold, device names) are
   extracted from the source. We model how Windows resolves the combined path (rooted second argument,
   `.`/`..`, trailing dots and spaces) and prove that every accepted entry lands strictly inside the
@@ -13,7 +15,7 @@ import EveProxy.Update.Paths
 namespace EveProxy.Update.Zip
 open EveProxy.Update
 
-/-- The checks and constants of `ExtractVerified`, as found in the C# source. -/
+/-- The checks and constants of `CheckRelative` and `ReadEntries`, as found in the C# source. -/
 structure ZipRules where
   /-- Characters rejected in any part: `":<>\"|?*".Contains(c)`. -/
   forbidden : List Char

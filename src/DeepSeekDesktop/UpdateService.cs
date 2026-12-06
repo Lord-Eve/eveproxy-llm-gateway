@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -25,16 +27,43 @@ internal static class UpdateService
             // Check directory write permission before stopping a running service.
             string probe = Path.Combine(install, ".update-write-" + Guid.NewGuid().ToString("N"));
             using (File.Create(probe)) { } File.Delete(probe);
-            progress.Report(new("正在连接 GitHub 下载更新包，可取消；完成后将退出并重启程序…"));
-            await DownloadAsync(release, session, progress, cancellation, proxyUrl);
-            progress.Report(new("下载完成，正在校验 SHA-256 并解压…"));
-            await Task.Run(() =>
+            string staged = Path.Combine(session, "staged");
+            if (release.Split)
             {
-                cancellation.ThrowIfCancellationRequested();
-                UpdatePackage.ExtractVerified(Path.Combine(session, release.PackageName), Path.Combine(session, release.PackageName + ".sha256"), release.Version, Path.Combine(session, "staged"));
-                string actual = FileVersionInfo.GetVersionInfo(Path.Combine(session, "staged", UpdatePackage.Executable)).ProductVersion?.Split('+')[0] ?? "";
-                if (actual != release.Version.ToString()) throw new InvalidDataException("更新程序版本与发布版本不一致。");
-            }, cancellation);
+                // Download only the components whose files differ from this installation.
+                progress.Report(new("正在读取更新清单，可取消…"));
+                await DownloadAsync(release, session, [release.ManifestName], 0, "更新清单", "", progress, cancellation, proxyUrl);
+                var manifest = UpdateManifest.Parse(File.ReadAllText(Path.Combine(session, release.ManifestName)), release.Version);
+                progress.Report(new("正在比对已安装的运行时与引擎，可取消…"));
+                var needed = await Task.Run(() => manifest.Needed(install, cancellation), cancellation);
+                string[] packages = needed.Select(c => UpdateManifest.PackageName(release.Version, c.Name)).ToArray();
+                long total = needed.All(c => release.ComponentSizes!.GetValueOrDefault(c.Name) > 0) ? needed.Sum(c => release.ComponentSizes![c.Name]) : 0;
+                string what = string.Join("、", needed.Select(c => UpdateManifest.Label(c.Name)));
+                progress.Report(DownloadWatch.Report(0, total, what, manifest.Unchanged(needed)));
+                await DownloadAsync(release, session, packages, total, what, manifest.Unchanged(needed), progress, cancellation, proxyUrl);
+                progress.Report(new("下载完成，正在校验 SHA-256 并解压…"));
+                await Task.Run(() =>
+                {
+                    foreach (var component in needed)
+                    {
+                        cancellation.ThrowIfCancellationRequested();
+                        UpdatePackage.ExtractComponent(Path.Combine(session, UpdateManifest.PackageName(release.Version, component.Name)), release.Version, component, staged);
+                    }
+                }, cancellation);
+            }
+            else
+            {
+                progress.Report(new("正在连接 GitHub 下载更新包，可取消；完成后将退出并重启程序…"));
+                await DownloadAsync(release, session, [release.PackageName, release.PackageName + ".sha256"], release.PackageSize, "更新包", "", progress, cancellation, proxyUrl);
+                progress.Report(new("下载完成，正在校验 SHA-256 并解压…"));
+                await Task.Run(() =>
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    UpdatePackage.ExtractVerified(Path.Combine(session, release.PackageName), Path.Combine(session, release.PackageName + ".sha256"), release.Version, staged);
+                }, cancellation);
+            }
+            string actual = FileVersionInfo.GetVersionInfo(Path.Combine(staged, UpdatePackage.Executable)).ProductVersion?.Split('+')[0] ?? "";
+            if (actual != release.Version.ToString()) throw new InvalidDataException("更新程序版本与发布版本不一致。");
             cancellation.ThrowIfCancellationRequested();
             string stagedHelper = Path.Combine(session, "staged", UpdatePackage.Updater);
             if (!File.Exists(stagedHelper)) throw new InvalidDataException("更新包缺少更新组件。");
@@ -47,12 +76,14 @@ internal static class UpdateService
         catch { try { Directory.Delete(session, true); } catch (IOException) { } catch (UnauthorizedAccessException) { } throw; }
     }
 
-    private static async Task DownloadAsync(DesktopRelease release, string session, IProgress<UpdateProgress> progress, CancellationToken cancellation, string proxyUrl)
+    private static async Task DownloadAsync(DesktopRelease release, string session, string[] assets, long total, string what, string note, IProgress<UpdateProgress> progress, CancellationToken cancellation, string proxyUrl)
     {
         using var download = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        var arguments = new List<string> { "release", "download", "v" + release.Version, "--repo", UpdateFeed.Repository };
+        foreach (string asset in assets) { arguments.Add("--pattern"); arguments.Add(asset); }
+        arguments.Add("--dir"); arguments.Add(session);
         // Stall detection ends hung connections, so the overall limit only bounds very slow but steady downloads.
-        var task = UpdateChecker.RunGhAsync(new[] { "release", "download", "v" + release.Version, "--repo", "Lord-Eve/deepseek-desktop", "--pattern", release.PackageName, "--pattern", release.PackageName + ".sha256", "--dir", session }, TimeSpan.FromMinutes(60), download.Token, proxyUrl);
-        string package = Path.Combine(session, release.PackageName);
+        var task = UpdateChecker.RunGhAsync(arguments.ToArray(), TimeSpan.FromMinutes(60), download.Token, proxyUrl);
         var watch = new DownloadWatch(StallLimit);
         bool stalled = false;
         while (!task.IsCompleted && !cancellation.IsCancellationRequested)
@@ -60,8 +91,9 @@ internal static class UpdateService
             await Task.WhenAny(task, Task.Delay(500, cancellation)).ConfigureAwait(true);
             if (task.IsCompleted || cancellation.IsCancellationRequested) break;
             long bytes = 0;
-            try { if (File.Exists(package)) bytes = new FileInfo(package).Length; } catch (IOException) { }
-            progress.Report(DownloadWatch.Report(bytes, release.PackageSize));
+            foreach (string asset in assets)
+                try { string path = Path.Combine(session, asset); if (File.Exists(path)) bytes += new FileInfo(path).Length; } catch (IOException) { }
+            progress.Report(DownloadWatch.Report(bytes, total, what, note));
             if (watch.Stalled(bytes, DateTimeOffset.UtcNow)) { stalled = true; download.Cancel(); break; }
         }
         try { await task.ConfigureAwait(true); }

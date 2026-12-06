@@ -40,7 +40,7 @@ internal sealed class Harness(string app, bool clipboard, string artifacts) : ID
         var bin = new DirectoryInfo(Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory));
         string configuration = bin.Parent!.Name;
         string repo = Path.GetFullPath(Path.Combine(bin.FullName, "..", "..", "..", "..", ".."));
-        return Path.Combine(repo, "src", "DeepSeekDesktop", "bin", configuration, "net8.0-windows", "DeepSeekDesktop.exe");
+        return Path.Combine(repo, "src", "DeepSeekDesktop", "bin", configuration, "net10.0-windows", "DeepSeekDesktop.exe");
     }
 
     public string NewDataDirectory()
