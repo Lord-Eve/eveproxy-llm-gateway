@@ -1,5 +1,13 @@
 # 验证记录
 
+## 未发布：.NET 10、私有运行时与按组件更新
+
+2026-12-06，GitHub Actions 对分支 `claude/inspiring-dirac-dxs3cc` 的提交 `0b40bea` 通过（[Windows CI 记录](https://github.com/Lord-Eve/eveproxy-llm-gateway/actions/runs/47600724335)）：`windows-latest` 上 29 项发布流程场景（新增组件包与清单的补传防覆盖、旧 tag 只发布完整包）、145 项核心检查（新增清单解析与拒绝、按已安装文件选择组件、组件包逐文件校验与拒绝、旧运行时清理、完整包必须含运行时）、15 项 Windows 原生检查、18 项引擎契约检查、100 项清言网关检查、53 项 Grok 检查、282 项 Buddy 检查、168 项 DeepAI Code 检查、139 项 WPF 界面检查、33 项更新检查（新增运行时补丁更新后由实际更新器清理旧版本目录）、304 项端到端界面检查（新增打包程序只从自身 `runtime\` 加载 `hostfxr`、`coreclr` 与 WPF），以及打包后用客户端代码确认三个组件包合起来与完整包逐文件一致（720 个文件：程序 92、运行时 625、引擎 3）。`ubuntu-latest` 上 Lean 4.36.0 检查 80 条定理（其中 35 条针对提取的事实，新增发布方式规则与私有运行时的 `settings.dpapi` 安全定理）与 8 个 TLC 模型配置（`UpdateInstall` 加入组件选择与旧运行时清理，88 个状态全部性质成立；新增的 `UpdateInstallEarlyPrune` 按预期找到“过早清理导致回滚后旧版缺少运行时”的反例）。
+
+CI 打包实测：完整包约 103 MB（原自包含单文件约 94 MB），程序组件 9.4 MB，运行时组件 82.5 MB，引擎组件 12.3 MB。
+
+未验证：真实的在线组件更新闭环需要一个已发布且带组件包的版本（本版本发布后的下一个版本）才能实测；从 1.0.3 更新到本版本仍走完整包路径，由 1.0.3 自身的更新代码执行，未在真实安装目录试装。在 Win11 桌面上的人工验收与真实账号调用同样未做。
+
 ## v1.0.3 形式化验证与端到端界面检查
 
 2026-12-05，GitHub Actions 对分支 `claude/inspiring-dirac-dxs3cc` 通过（[Windows CI 记录](https://github.com/Lord-Eve/deepseek-desktop/actions/runs/47483323320)）：`windows-latest` 上 21 项发布流程场景、118 项核心检查、15 项 Windows 原生检查、18 项引擎契约检查、100 项清言网关检查、53 项 Grok 检查、282 项 Buddy 检查、168 项 DeepAI Code 检查、139 项 WPF 界面检查、32 项更新检查，以及新增的 302 项端到端界面检查（直接驱动待打包目录中的 `DeepSeekDesktop.exe` 1.0.2；“不监听非回环地址”按 runner 的每个网卡地址各检查一次，总数随环境略有变化）；`ubuntu-latest` 上 Lean 4.36.0 检查 75 条定理（其中 30 条针对从工程与源码提取的事实）与 7 个 TLC 模型配置（`QingyanScheduler` 343,136 个状态、`ServiceLifecycle` 5,722 个状态、`UpdateInstall` 84 个状态全部性质成立，另外 4 个预期违反的配置均按预期找到反例）。端到端检查使用临时数据目录、虚构凭据、空闲回环端口与伪造 `gh`，不连接上游、不读取用户设置；剪贴板仅在 CI 中写入。
