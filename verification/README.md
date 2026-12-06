@@ -44,13 +44,13 @@ python verification/extract_architecture.py --check  # CI 用：确认已提交�
 | --- | --- | --- |
 | `QingyanScheduler.tla` | `QingyanGateway.HandleAsync` | 同一账号不重叠；排队数不超过上限；任意时间窗口内不超过本机每小时上限；排队超时的请求不会被发送（不回复过时消息）；续接的网页会话只发往所属账号；被保留用于续接的网页会话不会变成无人负责删除的孤儿 |
 | `ServiceLifecycle.tla` | `MainWindow.Service.cs`、`Initialize`、`QuitAsync`、`EngineHost`、`ServiceLaunch` | 引擎启动/停止互斥；点击停止后始终记住“停止”，与之重叠的启动、`--start-service`、更新恢复与重新启动都不会覆盖；退出不算停止，且程序退出时引擎已停止；自动启动失败不弹窗；每次启动、停止与退出都会结束 |
-| `UpdateInstall.tla` | 更新器 `Program.cs`、`UpdatePackage.InstallAsync`、`UpdatePackage.PruneRuntime`、`UpdateService.ConfirmRestart` | 只替换需要下载的组件中的文件，未变化的组件不受影响；旧程序可能仍在运行时不触碰任何文件；确认完成前被覆盖的原文件始终在备份中；旧版运行时的文件只在新版确认启动后才清理；只在一致的安装上启动程序（新版全部为新文件、回滚后重启的旧版全部为原文件且运行时完整）；`complete` 意味着新版本已确认运行；更新器必然结束，结果为全部新版、全部原版，或回滚失败时原文件仍在备份中 |
+| `UpdateInstall.tla` | 更新器 `Program.cs`、`UpdatePackage.InstallAsync`、`UpdateService.ConfirmRestart` | 只替换需要下载的组件中的文件，未变化的组件不受影响；安装运行时组件时，旧运行时中新运行时没有的文件在替换阶段一并删除并纳入备份与回滚；旧程序可能仍在运行时不触碰任何文件；确认完成前被覆盖或删除的原文件始终在备份中；只在一致的安装上启动程序（新版恰好由新文件组成、没有残留的旧补丁，回滚后重启的旧版全部为原文件且运行时完整）；`complete` 意味着新版本已确认运行；更新器必然结束，结果为全部新版、全部原版，或回滚失败时原文件仍在备份中 |
 
 首行带 `EXPECT:` 的配置必须违反指定性质，用来证明这些性质能发现问题而不是空洞成立：
 
 - `QingyanSchedulerUnfixed.cfg`：修复前的代码，TLC 找到 8 步的会话泄漏反例。
 - `ServiceLifecycleNoStopGuard.cfg`、`ServiceLifecycleNoQuitGuard.cfg`：分别去掉代码中的 `stops == stopRequests` 与 `!quitting` 守卫后，“记住停止”和“退出不改变记忆状态”被违反。
-- `UpdateInstallEarlyPrune.cfg`：若在替换文件期间就清理旧版运行时，更新失败回滚后会在缺少运行时的安装上重启旧版本，“只在一致的安装上启动”被违反。
+- `UpdateInstallLatePrune.cfg`：若等新版确认启动后才删除旧运行时的多余文件，新版启动时旧补丁仍在，补丁号更高时应用程序主机会优先加载它，确认的就不是新运行时，“只在一致的安装上启动”被违反。
 - `UpdateInstallUserLaunch.cfg`：已知限制，见下文。
 
 ## 本次验证发现并已修复的问题

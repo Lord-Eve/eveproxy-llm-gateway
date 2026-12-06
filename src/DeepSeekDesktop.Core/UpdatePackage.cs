@@ -81,19 +81,38 @@ public static class UpdatePackage
         var files = ReadEntries(archive, version);
         if (files.Count != component.Files.Count || files.Any(f => !component.Files.ContainsKey(f.Relative)))
             throw new InvalidDataException("更新组件与更新清单不一致。");
-        // Validate the whole package before creating any extracted file; contents are hashed while extracting.
+        // Validate the whole package before creating any extracted file. Contents are hashed while extracting, and an
+        // entry may not expand beyond the size its header declared (the declared sizes are bounded by ReadEntries).
+        // On any failure, the files this call wrote are deleted, so the staging directory holds only verified files.
         Directory.CreateDirectory(destination);
         byte[] buffer = new byte[81920];
-        foreach (var (entry, relative) in files)
+        var written = new List<string>();
+        try
         {
-            string path = Path.Combine(destination, relative.Replace('/', Path.DirectorySeparatorChar));
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            using var input = entry.Open();
-            using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-            using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            for (int read; (read = input.Read(buffer, 0, buffer.Length)) > 0;) { digest.AppendData(buffer, 0, read); output.Write(buffer, 0, read); }
-            if (!Convert.ToHexString(digest.GetHashAndReset()).Equals(component.Files[relative], StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("更新组件 SHA-256 校验失败，请重新下载。");
+            foreach (var (entry, relative) in files)
+            {
+                string path = Path.Combine(destination, relative.Replace('/', Path.DirectorySeparatorChar));
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                using var input = entry.Open();
+                using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                written.Add(path);
+                using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                long total = 0;
+                for (int read; (read = input.Read(buffer, 0, buffer.Length)) > 0;)
+                {
+                    total += read;
+                    if (total > entry.Length) throw new InvalidDataException("更新组件解压大小与声明不符。");
+                    digest.AppendData(buffer, 0, read); output.Write(buffer, 0, read);
+                }
+                if (total != entry.Length) throw new InvalidDataException("更新组件解压大小与声明不符。");
+                if (!Convert.ToHexString(digest.GetHashAndReset()).Equals(component.Files[relative], StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("更新组件 SHA-256 校验失败，请重新下载。");
+            }
+        }
+        catch
+        {
+            foreach (string path in written) TryDeleteQuietly(path);
+            throw;
         }
     }
 
@@ -139,42 +158,12 @@ public static class UpdatePackage
             parts[2].Equals("fxr", StringComparison.OrdinalIgnoreCase) && parts[4].Equals("hostfxr.dll", StringComparison.OrdinalIgnoreCase);
     }
 
-    // After the new version has confirmed its start: delete private-runtime files that the newly installed runtime
-    // does not have, such as the version folders of an earlier .NET patch. The staged runtime is the complete new
-    // runtime, and the previous version, which needed the old files, can no longer be restored. Best effort: a
-    // file that cannot be deleted stays, links are never followed, and nothing outside runtime\ is touched.
-    public static void PruneRuntime(string staged, string target)
-    {
-        string fresh = Path.Combine(staged, RuntimeFolder), installed = Path.Combine(target, RuntimeFolder);
-        try
-        {
-            if (!Directory.Exists(fresh) || !Directory.Exists(installed)) return;
-            NoLinks(installed);
-            var keep = new HashSet<string>(Directory.EnumerateFiles(fresh, "*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(fresh, f)), StringComparer.OrdinalIgnoreCase);
-            void Sweep(string directory)
-            {
-                foreach (string entry in Directory.EnumerateFileSystemEntries(directory).ToList())
-                {
-                    try
-                    {
-                        var attributes = File.GetAttributes(entry);
-                        if ((attributes & FileAttributes.ReparsePoint) != 0) continue;
-                        if ((attributes & FileAttributes.Directory) == 0) { if (!keep.Contains(Path.GetRelativePath(installed, entry))) TryDeleteQuietly(entry); continue; }
-                        Sweep(entry);
-                        if (!Directory.EnumerateFileSystemEntries(entry).Any()) Directory.Delete(entry);
-                    }
-                    catch (IOException) { }
-                    catch (UnauthorizedAccessException) { }
-                }
-            }
-            Sweep(installed);
-        }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
-    }
-
     // Only replace package files; unrelated files and the external DPAPI data directory are preserved.
     // Keep originals until the restarted application confirms that initialization succeeded.
+    // A staged private runtime is the complete new runtime: installed runtime files it lacks (another .NET patch's
+    // folders) are removed in the same transaction. They are backed up with the originals and deleted before the
+    // new version starts, so that it starts and confirms on exactly the staged runtime (the application host would
+    // otherwise pick a higher patch it finds), and a rollback restores them.
     public static async Task InstallAsync(string staged, string target, string backup, Func<Task> restart, TimeSpan? retryWindow = null)
     {
         TimeSpan effectiveRetry = retryWindow ?? DefaultFileRetryWindow;
@@ -193,6 +182,23 @@ public static class UpdatePackage
             }
         }
         Scan(staged);
+        var obsolete = new List<string>();
+        string installedRuntime = Path.Combine(target, RuntimeFolder);
+        if (Directory.Exists(Path.Combine(staged, RuntimeFolder)) && Directory.Exists(installedRuntime))
+        {
+            var staging = new HashSet<string>(files, StringComparer.OrdinalIgnoreCase);
+            void Obsolete(string directory)
+            {
+                foreach (string entry in Directory.EnumerateFileSystemEntries(directory))
+                {
+                    NoLinks(entry);
+                    if (Directory.Exists(entry)) Obsolete(entry);
+                    else if (!staging.Contains(Path.GetRelativePath(target, entry))) obsolete.Add(Path.GetRelativePath(target, entry));
+                }
+            }
+            NoLinks(installedRuntime);
+            Obsolete(installedRuntime);
+        }
         var originals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (string relative in files)
         {
@@ -207,7 +213,15 @@ public static class UpdatePackage
                 originals.Add(relative);
             }
         }
+        foreach (string relative in obsolete)
+        {
+            string current = Path.Combine(target, relative), saved = Path.Combine(backup, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(saved)!);
+            await RetryLockAsync(() => File.Copy(current, saved, true), effectiveRetry, current);
+            File.SetAttributes(saved, FileAttributes.Normal);
+        }
         var touched = new List<string>();
+        var deleted = new List<string>();
         var createdDirectories = new List<string>();
         try
         {
@@ -230,6 +244,27 @@ public static class UpdatePackage
                     throw new IOException(message, ex);
                 }
             }
+            foreach (string relative in obsolete)
+            {
+                string current = Path.Combine(target, relative);
+                try
+                {
+                    await RetryLockAsync(() => { if (File.Exists(current)) File.Delete(current); }, effectiveRetry, current);
+                    deleted.Add(relative);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    throw new IOException($"无法删除旧运行时文件 {relative}：{ex.Message}", ex);
+                }
+            }
+            // Folders emptied by those deletions go too (best effort); restoring a file recreates its folder.
+            foreach (string dir in deleted.Select(r => Path.GetDirectoryName(Path.Combine(target, r))!).Distinct(StringComparer.OrdinalIgnoreCase).OrderByDescending(d => d.Length))
+                for (string? current = dir; current != null && Within(current, installedRuntime); current = Path.GetDirectoryName(current))
+                {
+                    try { if (!Directory.Exists(current) || Directory.EnumerateFileSystemEntries(current).Any()) break; Directory.Delete(current); }
+                    catch (IOException) { break; }
+                    catch (UnauthorizedAccessException) { break; }
+                }
             await restart();
         }
         catch (Exception installation)
@@ -237,6 +272,15 @@ public static class UpdatePackage
             try
             {
                 var failures = new List<Exception>();
+                foreach (string relative in deleted.AsEnumerable().Reverse())
+                {
+                    try
+                    {
+                        string current = Path.Combine(target, relative);
+                        await RetryLockAsync(() => { Directory.CreateDirectory(Path.GetDirectoryName(current)!); File.Copy(Path.Combine(backup, relative), current, true); }, rollbackRetry, current);
+                    }
+                    catch (Exception ex) { failures.Add(ex); }
+                }
                 foreach (string relative in touched.AsEnumerable().Reverse())
                 {
                     try

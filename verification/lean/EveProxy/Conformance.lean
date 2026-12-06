@@ -115,7 +115,7 @@ theorem private_runtime_inside : privateRuntime ≠ [] ∧ SepFree '\\' privateR
   unfold SepFree
   decide
 
-/-- **Runtime updates never touch the encrypted settings.** Installing, rolling back or pruning any file of
+/-- **Runtime updates never touch the encrypted settings.** Installing, deleting or rolling back any file of
     the private runtime is an installer effect strictly inside the installation, so the settings safety
     theorem covers it. -/
 theorem runtime_updates_never_touch_settings (fold : Char → Char) (hfold : ∀ c, fold c = fold '\\' → c = '\\')

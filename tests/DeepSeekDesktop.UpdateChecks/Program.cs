@@ -7,6 +7,8 @@ using DeepSeekDesktop.Core;
 // A harmless fake desktop, used only in the temporary installation below.
 if (args.Length == 2 && args[0] == "--update-session")
 {
+    // Record whether the other runtime patch was still installed when this new version started.
+    File.WriteAllText(Path.Combine(args[1], "fixture-stale-runtime"), Directory.Exists(Path.Combine(AppContext.BaseDirectory, "runtime", "host", "fxr", "10.0.17")) ? "present" : "absent");
     File.WriteAllText(Path.Combine(args[1], "ready"), "fixture-ready");
     File.WriteAllText(Path.Combine(args[1], "fixture-pid"), Environment.ProcessId.ToString());
     await Task.Delay(TimeSpan.FromSeconds(30));
@@ -168,10 +170,11 @@ try
     foreach (string file in Directory.EnumerateFiles(AppContext.BaseDirectory)) File.Copy(file, Path.Combine(liveStage, Path.GetFileName(file)));
     File.Copy(Path.Combine(liveStage, "DeepSeekDesktop.UpdateChecks.exe"), Path.Combine(liveStage, UpdatePackage.Executable));
     File.WriteAllText(Path.Combine(liveInstall, UpdatePackage.Executable), "old-fixture");
-    // A runtime patch update: the previous runtime's version folder goes once the new version is confirmed.
-    foreach (var (relative, text) in new[] { ("runtime/host/fxr/10.0.15/hostfxr.dll", "old-fxr"), ("runtime/host/fxr/10.0.16/hostfxr.dll", "new-fxr") })
+    // A runtime update to a lower patch (as when a release rolls back a faulty .NET patch): the installed higher patch,
+    // which the application host would prefer, must be gone before the new version starts.
+    foreach (var (relative, text) in new[] { ("runtime/host/fxr/10.0.17/hostfxr.dll", "other-fxr"), ("runtime/host/fxr/10.0.16/hostfxr.dll", "new-fxr") })
     {
-        string path = Path.Combine(relative.StartsWith("runtime/host/fxr/10.0.15", StringComparison.Ordinal) ? liveInstall : liveStage, relative);
+        string path = Path.Combine(relative.StartsWith("runtime/host/fxr/10.0.17", StringComparison.Ordinal) ? liveInstall : liveStage, relative);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllText(path, text);
     }
     using var parent = Process.Start(new ProcessStartInfo("cmd.exe", "/c ping -n 30 127.0.0.1 >nul") { UseShellExecute = false, CreateNoWindow = true })!;
@@ -198,8 +201,9 @@ try
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         await helper.WaitForExitAsync(deadline.Token);
         Check(helper.ExitCode == 0 && File.Exists(Path.Combine(liveSession, "complete")) && File.Exists(Path.Combine(liveSession, "ready")), "The actual updater must launch the new desktop, observe readiness and complete successfully.");
-        Check(!Directory.Exists(Path.Combine(liveInstall, "runtime", "host", "fxr", "10.0.15")) && File.ReadAllText(Path.Combine(liveInstall, "runtime", "host", "fxr", "10.0.16", "hostfxr.dll")) == "new-fxr",
-            "After a confirmed runtime update the updater must remove the previous runtime's files and keep the new runtime.");
+        Check(File.ReadAllText(Path.Combine(liveSession, "fixture-stale-runtime")) == "absent" && !Directory.Exists(Path.Combine(liveInstall, "runtime", "host", "fxr", "10.0.17")) &&
+              File.ReadAllText(Path.Combine(liveInstall, "runtime", "host", "fxr", "10.0.16", "hostfxr.dll")) == "new-fxr",
+            "A runtime update must remove the other runtime patch before the new version starts, and keep the new runtime.");
     }
     finally
     {

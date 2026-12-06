@@ -57,14 +57,17 @@ public static class UpdateFeed
             // Only advertise releases containing the matching Windows desktop package.
             if (!release.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array)
                 continue;
-            var package = assets.EnumerateArray().FirstOrDefault(a => a.ValueKind == JsonValueKind.Object &&
-                a.TryGetProperty("name", out var name) && name.ValueKind == JsonValueKind.String &&
-                name.GetString() == $"DeepSeekDesktop-{version}-win-x64.zip");
+            static long Size(JsonElement asset) => asset.TryGetProperty("size", out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out long bytes) && bytes > 0 ? bytes : 0;
+            // An interrupted upload can leave an asset with size 0 or a state other than "uploaded"; such an asset
+            // counts as missing. Assets that report neither field are accepted.
+            static bool Usable(JsonElement asset) =>
+                !(asset.TryGetProperty("size", out var size) && size.ValueKind == JsonValueKind.Number && (!size.TryGetInt64(out long bytes) || bytes <= 0)) &&
+                !(asset.TryGetProperty("state", out var state) && state.ValueKind == JsonValueKind.String && state.GetString() != "uploaded");
+            JsonElement Asset(string wanted) => assets.EnumerateArray().FirstOrDefault(a => a.ValueKind == JsonValueKind.Object &&
+                a.TryGetProperty("name", out var name) && name.ValueKind == JsonValueKind.String && name.GetString() == wanted && Usable(a));
+            var package = Asset($"DeepSeekDesktop-{version}-win-x64.zip");
             if (package.ValueKind != JsonValueKind.Object)
                 continue;
-            static long Size(JsonElement asset) => asset.TryGetProperty("size", out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out long bytes) && bytes > 0 ? bytes : 0;
-            JsonElement Asset(string wanted) => assets.EnumerateArray().FirstOrDefault(a => a.ValueKind == JsonValueKind.Object &&
-                a.TryGetProperty("name", out var name) && name.ValueKind == JsonValueKind.String && name.GetString() == wanted);
             // Split updates need the manifest and every component package; otherwise the full package is used.
             Dictionary<string, long>? components = new();
             foreach (string component in UpdateManifest.Names)

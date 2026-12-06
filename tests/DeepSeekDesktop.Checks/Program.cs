@@ -104,6 +104,13 @@ Check(!UpdateFeed.Latest(SplitRelease("1.1.0", UpdateManifest.PackageName(new Ve
       !UpdateFeed.Latest(SplitRelease("1.1.0", UpdateManifest.FileName(new Version(1, 1, 0)))).Split,
     "A release missing the manifest or any component package must fall back to the full package.");
 Check(UpdateFeed.ReleasesUrl == "https://github.com/" + UpdateFeed.Repository + "/releases", "Release links must point at the project's repository.");
+string Interrupted(string name, string field) => SplitRelease("1.1.0").Replace($"{{\"name\":\"{name}\",\"size\":", $"{{\"name\":\"{name}\",{field},\"ignored\":");
+Check(!UpdateFeed.Latest(Interrupted(UpdateManifest.PackageName(new Version(1, 1, 0), "runtime"), "\"size\":0")).Split &&
+      !UpdateFeed.Latest(Interrupted(UpdateManifest.FileName(new Version(1, 1, 0)), "\"state\":\"starter\",\"size\":5")).Split &&
+      UpdateFeed.Latest(Interrupted(UpdateManifest.FileName(new Version(1, 1, 0)), "\"state\":\"uploaded\",\"size\":5")).Split,
+    "A component or manifest left empty or unfinished by an interrupted upload must fall back to the full package.");
+Check(UpdateFeed.Latest("[" + SplitRelease("1.0.0")[1..^1] + "," + Interrupted("DeepSeekDesktop-1.1.0-win-x64.zip", "\"size\":0")[1..^1] + "]").Version == new Version(1, 0, 0),
+    "A release whose full package is empty must not be offered.");
 var plan = DownloadWatch.Report(512 * 1024, 1024 * 1024, "程序", "运行时与引擎未变化，无需下载；");
 Check(plan.Message.StartsWith("正在下载程序：0.5 / 1.0 MB（50%）", StringComparison.Ordinal) && plan.Message.Contains("运行时与引擎未变化，无需下载；完成后"), "Split download progress must name what is downloaded and what is not.");
 
@@ -169,31 +176,63 @@ try
         try { UpdatePackage.ExtractComponent(zip, version, manifest[component], destination); return false; }
         catch (InvalidDataException) { return true; } catch (IOException) { return true; }
     }
-    string staged = Path.Combine(splitRoot, "staged");
+    string staged = Path.Combine(splitRoot, "session", "staged");
     foreach (string component in UpdateManifest.Names) UpdatePackage.ExtractComponent(Package(component, files), version, manifest[component], staged);
     Check(File.ReadAllText(Path.Combine(staged, "runtime", "host", "fxr", "10.0.16", "hostfxr.dll")) == "fxr-16" && File.ReadAllText(Path.Combine(staged, "engine-lock.json")) == "lock-0.5.1" &&
           Directory.EnumerateFiles(staged, "*", SearchOption.AllDirectories).Count() == files.Count, "Component packages must extract exactly their manifest files into the shared staging directory.");
     Check(ExtractRejected(Package("app", files), "app", staged), "Extracting a component twice must not overwrite staged files.");
-    Check(ExtractRejected(Package("engine", new Dictionary<string, string>(files) { ["engine/ds-free-api.exe"] = "tampered" }), "engine", Path.Combine(splitRoot, "tampered")),
-        "A component file whose SHA-256 differs from the manifest must be rejected.");
+    Check(ExtractRejected(Package("engine", new Dictionary<string, string>(files) { ["engine/ds-free-api.exe"] = "tampered" }), "engine", Path.Combine(splitRoot, "tampered")) &&
+          !Directory.EnumerateFiles(Path.Combine(splitRoot, "tampered"), "*", SearchOption.AllDirectories).Any(),
+        "A component file whose SHA-256 differs from the manifest must be rejected, leaving no unverified file behind.");
+    // An entry that expands beyond the size its header declares: a stored entry whose declared size is patched down.
+    string oversized = Path.Combine(splitRoot, "oversized.zip");
+    using (var archive = System.IO.Compression.ZipFile.Open(oversized, System.IO.Compression.ZipArchiveMode.Create))
+        foreach (var (relative, text) in files.Where(f => UpdateManifest.ComponentOf(f.Key) == "engine"))
+            using (var writer = new StreamWriter(archive.CreateEntry("DeepSeekDesktop-1.1.0-win-x64/" + relative, System.IO.Compression.CompressionLevel.NoCompression).Open())) writer.Write(text);
+    byte[] zipBytes = File.ReadAllBytes(oversized);
+    for (int i = zipBytes.Length - 4; i >= 0; i--)
+        if (zipBytes[i] == 0x50 && zipBytes[i + 1] == 0x4b && zipBytes[i + 2] == 0x01 && zipBytes[i + 3] == 0x02 && BitConverter.ToUInt32(zipBytes, i + 24) > 1)
+        { BitConverter.GetBytes(BitConverter.ToUInt32(zipBytes, i + 24) - 1).CopyTo(zipBytes, i + 24); break; }
+    File.WriteAllBytes(oversized, zipBytes);
+    Check(ExtractRejected(oversized, "engine", Path.Combine(splitRoot, "oversized")) &&
+          !(Directory.Exists(Path.Combine(splitRoot, "oversized")) && Directory.EnumerateFiles(Path.Combine(splitRoot, "oversized"), "*", SearchOption.AllDirectories).Any()),
+        "An entry that expands beyond its declared size must be rejected without leaving files behind.");
     Check(ExtractRejected(Package("engine", files, ("engine/extra.dll", "x")), "engine", Path.Combine(splitRoot, "extra")) &&
           ExtractRejected(Package("engine", files.Where(f => f.Key != "engine-lock.json").ToDictionary(f => f.Key, f => f.Value)), "engine", Path.Combine(splitRoot, "missing")),
         "A component package with files the manifest does not list, or without listed files, must be rejected.");
     Check(ExtractRejected(Package("engine", files, ("../escape.txt", "x")), "engine", Path.Combine(splitRoot, "escape")) && !File.Exists(Path.Combine(splitRoot, "escape.txt")),
         "Unsafe component entries must be rejected without writing outside the staging directory.");
 
-    // After confirmation, the previous runtime's files go; everything else stays.
-    Install("runtime/host/fxr/10.0.15/hostfxr.dll", "fxr-15");
-    Install("runtime/shared/Microsoft.NETCore.App/10.0.15/coreclr.dll", "clr-15");
-    Install("runtime/shared/Microsoft.NETCore.App/10.0.16/coreclr.dll", "clr-16");
+    // A staged runtime replaces the installed one in the same transaction: files of another .NET patch (here a higher
+    // one, which the application host would prefer) are gone before the new version starts, and a rollback restores them.
+    Install("DeepSeekDesktop.exe", "app-1.0.9");
+    Install("runtime/host/fxr/10.0.17/hostfxr.dll", "fxr-17");
+    Install("runtime/shared/Microsoft.NETCore.App/10.0.17/coreclr.dll", "clr-17");
     Install("my-notes.txt", "keep");
-    UpdatePackage.PruneRuntime(Path.Combine(splitRoot, "no-stage"), install);
-    Check(File.Exists(Path.Combine(install, "runtime", "host", "fxr", "10.0.15", "hostfxr.dll")), "Without a staged runtime nothing may be pruned.");
-    UpdatePackage.PruneRuntime(staged, install);
-    Check(!Directory.Exists(Path.Combine(install, "runtime", "host", "fxr", "10.0.15")) && !Directory.Exists(Path.Combine(install, "runtime", "shared", "Microsoft.NETCore.App", "10.0.15")) &&
-          File.Exists(Path.Combine(install, "runtime", "host", "fxr", "10.0.16", "hostfxr.dll")) && File.Exists(Path.Combine(install, "runtime", "shared", "Microsoft.NETCore.App", "10.0.16", "coreclr.dll")) &&
+    string higherFxr = Path.Combine(install, "runtime", "host", "fxr", "10.0.17", "hostfxr.dll");
+    bool staleAtRestart = true;
+    UpdatePackage.InstallAsync(staged, install, Path.Combine(splitRoot, "session", "backup-1"), () =>
+    {
+        staleAtRestart = File.Exists(higherFxr) || Directory.Exists(Path.Combine(install, "runtime", "shared", "Microsoft.NETCore.App", "10.0.17"));
+        return Task.CompletedTask;
+    }, TimeSpan.FromMilliseconds(200)).GetAwaiter().GetResult();
+    Check(!staleAtRestart && !Directory.Exists(Path.Combine(install, "runtime", "host", "fxr", "10.0.17")) &&
+          File.ReadAllText(Path.Combine(install, "runtime", "host", "fxr", "10.0.16", "hostfxr.dll")) == "fxr-16" && File.ReadAllText(Path.Combine(install, "DeepSeekDesktop.exe")) == "app-1.1.0" &&
           File.ReadAllText(Path.Combine(install, "my-notes.txt")) == "keep" && File.Exists(Path.Combine(install, "engine-lock.json")),
-        "Pruning must remove only private-runtime files the new runtime does not have, with their emptied folders.");
+        "Installing a staged runtime must remove other runtime patches before the new version starts, and nothing outside runtime\\.");
+    Install("runtime/host/fxr/10.0.17/hostfxr.dll", "fxr-17");
+    bool rolledBack = false;
+    try
+    {
+        UpdatePackage.InstallAsync(staged, install, Path.Combine(splitRoot, "session", "backup-2"), () => throw new IOException("fixture: the new version did not start"),
+            TimeSpan.FromMilliseconds(200)).GetAwaiter().GetResult();
+    }
+    catch (IOException) { rolledBack = true; }
+    Check(rolledBack && File.ReadAllText(higherFxr) == "fxr-17", "A failed start must restore the removed runtime files from the backup.");
+    string appOnly = Path.Combine(splitRoot, "session-app", "staged");
+    Directory.CreateDirectory(appOnly); File.WriteAllText(Path.Combine(appOnly, "DeepSeekDesktop.exe"), "app-1.1.1");
+    UpdatePackage.InstallAsync(appOnly, install, Path.Combine(splitRoot, "session-app", "backup"), () => Task.CompletedTask).GetAwaiter().GetResult();
+    Check(File.ReadAllText(higherFxr) == "fxr-17", "An update without a staged runtime must leave the installed runtime alone.");
 
     // The full package must carry the private runtime.
     string full = Path.Combine(splitRoot, "DeepSeekDesktop-1.1.0-win-x64.zip");
