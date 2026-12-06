@@ -269,6 +269,14 @@ internal static class Program
             loop.Stop();
             Check(!loop.IsWanted && !loop.IsRunning && target.Opacity == 1, "Stopping a loop must return to the still frame.");
             Check(typeof(MainWindow).GetProperty("Motion", flags)!.GetValue(window) is MotionHost, "The window must own a motion host.");
+            // The process-wide event must not hold the host (this window is never shown, so it never closes), yet a
+            // change to the animation setting must still reach it.
+            var systemChanged = (System.ComponentModel.PropertyChangedEventHandler?)typeof(SystemParameters)
+                .GetField(nameof(SystemParameters.StaticPropertyChanged), BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null);
+            Check(systemChanged?.GetInvocationList().All(handler => handler.Target is not MotionHost) != false, "Motion hosts must listen to system settings weakly.");
+            Simulate(true, false, !SystemParameters.ClientAreaAnimation);
+            systemChanged?.Invoke(null, new System.ComponentModel.PropertyChangedEventArgs(nameof(SystemParameters.ClientAreaAnimation)));
+            Check(host.AnimationsEnabled == SystemParameters.ClientAreaAnimation, "A motion host must follow the Windows animation setting.");
         }
         {
             // A custom channel order shows in the list, and choosing a row picks its channel rather than the default one at that index.
@@ -318,6 +326,21 @@ internal static class Program
                 && Bar("TotalBar") == 1 && Math.Abs(Bar("SuccessBar") - 1261.0 / 1284) < 1e-9 && Math.Abs(Bar("FailedBar") - 0.02) < 1e-9, "Counters must group digits and size their bars by share.");
             showCounts.Invoke(window, new object[] { 0L, 0L, 0L });
             Check(Bar("TotalBar") == 0 && Bar("SuccessBar") == 0 && Bar("FailedBar") == 0, "Without requests the bars must be empty.");
+            // The idle poll repeats the same counts every 2 seconds; the bars must be left alone rather than animated again.
+            ((ScaleTransform)((FrameworkElement)window.FindName("SuccessBar")).RenderTransform).ScaleX = 0.5;
+            showCounts.Invoke(window, new object[] { 0L, 0L, 0L });
+            Check(Bar("SuccessBar") == 0.5 && ((TextBlock)window.FindName("TotalCount")).Text == "0", "Unchanged counts must not touch the bars.");
+            showCounts.Invoke(window, new object[] { 2L, 2L, 0L });
+            Check(Bar("SuccessBar") == 1, "Changed counts must update the bars.");
+            showCounts.Invoke(window, new object[] { 0L, 0L, 0L });
+
+            // TrackedText lays out whole characters and lays them out again when the monitor's scale changes.
+            var tracked = new TrackedText { Text = "\U0001F600A", FontSize = 12 };
+            var layout = typeof(TrackedText).GetMethod("Layout", flags)!;
+            Check(((System.Collections.IEnumerable)layout.Invoke(tracked, new object[] { Brushes.Black })!).Cast<object>().Count() == 2, "Letter spacing must never split a surrogate pair.");
+            tracked.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            typeof(TrackedText).GetMethod("OnDpiChanged", flags)!.Invoke(tracked, new object[] { new DpiScale(1, 1), new DpiScale(1.5, 1.5) });
+            Check(!tracked.IsMeasureValid, "A DPI change must measure tracked text again.");
 
             // A failed automatic start turns the orb rose; the status bar carries the reason in the error colour.
             typeof(MainWindow).GetField("startFailure", flags)!.SetValue(window, "fixture failure");
@@ -368,6 +391,17 @@ internal static class Program
                     && providerList.SelectedIndex == 4 && ((TrackedText)window.FindName("ChannelTag")).Text == "CHANNEL 05 /06",
                     "Dropping must save the order, renumber the rows, keep each chip's colour with its channel and keep the active channel.");
                 Check(containers.All(c => !(c.RenderTransform is TranslateTransform { Y: not 0 })), "Dropping must clear the drag offsets.");
+                // Esc cancels a drag wherever the focus is: the rows go back and nothing is saved.
+                var beforeEsc = ((Settings)settingsField.GetValue(window)!).ProviderOrder.ToArray();
+                Layout();
+                var rebuilt = Enumerable.Range(0, 6).Select(i => (FrameworkElement)providerList.ItemContainerGenerator.ContainerFromIndex(i)).ToArray();
+                typeof(MainWindow).GetMethod("StartChannelDrag", flags)!.Invoke(window, new object[] { providerList.Items.Cast<ProviderChannelItem>().First() });
+                typeof(MainWindow).GetMethod("DragChannelBy", flags)!.Invoke(window, new object[] { pitch * 2 });
+                bool dragHeld = typeof(MainWindow).GetField("dragItem", flags)!.GetValue(window) != null;
+                using (var keySource = new System.Windows.Interop.HwndSource(new System.Windows.Interop.HwndSourceParameters("UiChecks keys")))
+                    window.RaiseEvent(new System.Windows.Input.KeyEventArgs(System.Windows.Input.Keyboard.PrimaryDevice, keySource, 0, System.Windows.Input.Key.Escape) { RoutedEvent = UIElement.PreviewKeyDownEvent });
+                Check(dragHeld && typeof(MainWindow).GetField("dragItem", flags)!.GetValue(window) == null && ((Settings)settingsField.GetValue(window)!).ProviderOrder.SequenceEqual(beforeEsc)
+                    && rebuilt.All(c => c != null && !(c.RenderTransform is TranslateTransform { Y: not 0 }) && c.Opacity == 1), "Esc must cancel a drag without saving.");
                 // Alt+↑ moves the focused row one place up.
                 typeof(MainWindow).GetMethod("MoveChannelBy", flags)!.Invoke(window, new object[] { moved[4], -1 });
                 Check(((Settings)settingsField.GetValue(window)!).ProviderOrder.SequenceEqual(new[] { Providers.DeepSeek, Providers.Grok, Providers.CodeBuddy, Providers.Qingyan, Providers.WorkBuddy, Providers.DeepAi }),
@@ -385,7 +419,8 @@ internal static class Program
             var cardTexts = Descendants(accountList).OfType<TextBlock>().Where(Shown).Select(t => t.Text).ToArray();
             Check(cardTexts.Any(t => t.StartsWith("token ••••", StringComparison.Ordinal) && t.Length == "token ••••".Length + 4) && cardTexts.Contains("refresh_token 已加密保存 · 已启用")
                 && !cardTexts.Contains("清言 fixture") && !cardTexts.Any(t => t.Contains("fixture-only", StringComparison.Ordinal))
-                && Descendants(accountList).OfType<DockPanel>().Any(d => d.ToolTip as string == "清言 fixture"), "Account cards must show a masked identity and keep the name for the tooltip.");
+                && Descendants(accountList).OfType<DockPanel>().Any(d => d.ToolTip as string == "清言 fixture" && d.Background == Brushes.Transparent),
+                "Account cards must show a masked identity and keep the name for the tooltip, over the whole card.");
             Check(AccountDisplay.MaskedIdentity(new Account { Login = "e2e.user@example.test" }) == "e2•••@example.test"
                 && AccountDisplay.CardSubtitle(new Account { Login = "e2e.user@example.test", Enabled = false }) == "独立 device_id · 已停用", "DeepSeek cards must mask the login and name the device_id credential.");
             var secretAccounts = new[]
@@ -738,10 +773,28 @@ internal static class Program
                 Check(dots.All(d => !d.HasAnimatedProperties), "Request dots must not run while the window is hidden.");
                 simulate.Invoke(motion, new object[] { true, false, true });
                 typeof(MainWindow).GetMethod("RequestPulse", flags)!.Invoke(window, new object[] { 9, 1 });
-                Check(dots.Length == 6 && dots.All(d => d.HasAnimatedProperties)
-                    && ((SolidColorBrush)((System.Windows.Shapes.Shape)dots[5].Children[1]).Fill).Color == ((SolidColorBrush)Application.Current.Resources["EpPulseFail"]!).Color
-                    && ((SolidColorBrush)((System.Windows.Shapes.Shape)dots[0].Children[1]).Fill).Color == ((SolidColorBrush)Application.Current.Resources["EpPulse"]!).Color,
+                Color DotColor(int i) => ((SolidColorBrush)((System.Windows.Shapes.Shape)dots[i].Children[1]).Fill).Color;
+                var failColor = ((SolidColorBrush)Application.Current.Resources["EpPulseFail"]!).Color;
+                var pulseColor = ((SolidColorBrush)Application.Current.Resources["EpPulse"]!).Color;
+                Check(dots.Count(d => d.HasAnimatedProperties) == 6 && dots.Take(6).All(d => d.HasAnimatedProperties) && DotColor(5) == failColor && DotColor(0) == pulseColor,
                     "A poll with requests must send at most six dots, the failed one last in rose.");
+                // The next poll comes while the last dots still climb: it takes fresh dots and leaves those alone.
+                typeof(MainWindow).GetMethod("RequestPulse", flags)!.Invoke(window, new object[] { 2, 1 });
+                Check(dots.Length == 12 && dots.Count(d => d.HasAnimatedProperties) == 8 && DotColor(5) == failColor && DotColor(6) == pulseColor && DotColor(7) == failColor,
+                    "A following poll must not cut short the dots still climbing.");
+                // A failure that ends a poll after its request still sends its rose dot.
+                typeof(MainWindow).GetMethod("RequestPulse", flags)!.Invoke(window, new object[] { 0, 1 });
+                Check(dots[8].HasAnimatedProperties && DotColor(8) == failColor, "A late failure must still send a rose dot.");
+                foreach (var dot in dots) { dot.BeginAnimation(UIElement.OpacityProperty, null); ((TranslateTransform)dot.RenderTransform).BeginAnimation(TranslateTransform.YProperty, null); }
+                // On another page the core card and the list are not shown: their loops and the dots rest until the page returns.
+                pages.SelectedIndex = 1;
+                typeof(MainWindow).GetMethod("RequestPulse", flags)!.Invoke(window, new object[] { 3, 0 });
+                // The silk (5 frames a second) belongs to the whole window and keeps drifting.
+                Check(motion.Loops.Where(l => l.IsWanted && l.FrameRate != 5).All(l => l.IsHeld && !l.IsRunning) && dots.All(d => !d.HasAnimatedProperties)
+                    && motion.Loops.Where(l => l.FrameRate == 5).All(l => !l.IsHeld && l.IsRunning),
+                    "Loops and request dots on the first page must rest while another page is shown, the window's silk must not.");
+                pages.SelectedIndex = 0;
+                Check(motion.Loops.Where(l => l.IsWanted).All(l => !l.IsHeld && l.IsRunning), "Returning to the first page must resume its loops.");
                 simulate.Invoke(motion, new object[] { false, false, SystemParameters.ClientAreaAnimation });
                 foreach (var dot in dots) { dot.BeginAnimation(UIElement.OpacityProperty, null); ((TranslateTransform)dot.RenderTransform).BeginAnimation(TranslateTransform.YProperty, null); }
                 Check(System.Windows.Automation.AutomationProperties.GetName(orb).Contains("长按"), "The running orb must announce the long press.");
@@ -758,12 +811,20 @@ internal static class Program
                 Check(ring.Visibility == Visibility.Visible, "Pressing the running orb must show the stop progress ring.");
                 elapsed.Invoke(window, new object?[] { null, EventArgs.Empty });
                 Check(ring.Visibility == Visibility.Collapsed && ServiceStateOf() == ServiceVisual.Running, "Letting go before the long press completes must keep the service running.");
+                // Space held on the focused orb, or a touch, presses without a mouse button: the same long press applies.
+                setPressed.Invoke(orb, new object[] { true });
+                Check(ring.Visibility == Visibility.Visible, "Holding Space or a touch on the running orb must start the long press too.");
+                setPressed.Invoke(orb, new object[] { false });
+                Check(ring.Visibility == Visibility.Collapsed && ServiceStateOf() == ServiceVisual.Running, "Releasing Space early must cancel the long press.");
                 press.Invoke(window, new object[] { orb, Down() });
                 setPressed.Invoke(orb, new object[] { true });
                 elapsed.Invoke(window, new object?[] { null, EventArgs.Empty });
-                setPressed.Invoke(orb, new object[] { false });
                 Check(ring.Visibility == Visibility.Collapsed, "The progress ring must go once the long press fires.");
                 PumpUntil(() => ServiceStateOf() == ServiceVisual.Stopped, "the long press to stop the service");
+                // The release that ends the long press raises Click; held past the stop, it must not start the service again.
+                setPressed.Invoke(orb, new object[] { false });
+                typeof(MainWindow).GetMethod("CoreOrb_Click", flags)!.Invoke(window, new object[] { orb, new RoutedEventArgs() });
+                Check(ServiceStateOf() == ServiceVisual.Stopped, "Releasing a completed long press must not restart the service.");
                 Check(((TrackedText)window.FindName("CoreStateLabel")).Text == "CORE · OFFLINE" && ((UIElement)window.FindName("OrbOff")).Opacity == 1 && motion.Loops.Count(l => l.IsWanted) == 2 && motion.Loops.Where(l => l.IsWanted).All(l => l.FrameRate == 5),
                     "A stopped service must grey the orb and stop every loop but the slow background silk.");
             }

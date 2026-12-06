@@ -60,13 +60,23 @@ public sealed class TrackedText : FrameworkElement
         }
     }
 
+    // One step per Unicode character, so a character outside the BMP (a surrogate pair) is never split.
     private IEnumerable<(FormattedText Text, double Advance, double Height)> Layout(Brush brush)
     {
-        foreach (char ch in Text ?? "")
+        foreach (var rune in (Text ?? "").EnumerateRunes())
         {
-            var text = Format(ch.ToString(), brush);
+            var text = Format(rune.ToString(), brush);
             yield return (text, text.WidthIncludingTrailingWhitespace + Tracking * FontSize, text.Height);
         }
+    }
+
+    // Unlike TextBlock, the glyphs here are laid out for the DPI read in MeasureOverride and OnRender; moving to a monitor
+    // with another scale must lay them out again.
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        InvalidateMeasure();
+        InvalidateVisual();
     }
 
     private FormattedText Format(string text, Brush brush) =>

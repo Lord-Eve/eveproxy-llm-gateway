@@ -566,7 +566,18 @@
                               <ListBox.ItemTemplate>
                                 <!-- Switch · masked identity over credential and state · (DeepAI) quota · query, edit, delete; the name shows on hover -->
                                 <DataTemplate>
-                                  <DockPanel ToolTip="{Binding Name}">
+                                  <!-- A transparent background lets the gap between the columns show the name too; a blank name shows no tip. -->
+                                  <DockPanel Background="Transparent">
+                                    <DockPanel.Style>
+                                      <Style TargetType="DockPanel">
+                                        <Setter Property="ToolTip" Value="{Binding Name}" />
+                                        <Style.Triggers>
+                                          <DataTrigger Binding="{Binding Name}" Value="">
+                                            <Setter Property="ToolTip" Value="{x:Null}" />
+                                          </DataTrigger>
+                                        </Style.Triggers>
+                                      </Style>
+                                    </DockPanel.Style>
                                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                                       <Border Visibility="{Binding Converter={StaticResource AccountQuotaBadgeVisibilityConverter}}" Background="{DynamicResource EpSecondaryBtnBg}" BorderBrush="{DynamicResource EpSecondaryBtnBorder}" BorderThickness="1" CornerRadius="8" Padding="9,3" Margin="0,0,6,0" VerticalAlignment="Center">
                                         <TextBlock Text="{Binding Converter={StaticResource AccountQuotaBadgeConverter}}" FontFamily="{StaticResource EpFontMono}" FontSize="12" Foreground="{DynamicResource EpAccentText}" />
