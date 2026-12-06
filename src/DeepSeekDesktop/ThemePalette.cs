@@ -200,6 +200,9 @@ internal static class ThemePalette
             : Orb(0xFFDFDFDF, 0xFFDFDFDF, 0xFFCCCFD3, 0xFF97A0AA, 0xFF666E7E, 0xFF505462);
         resources["EpOrbFaultBrush"] = Orb(0xFFFFFFFF, 0xFFFFF1F3, 0xFFFECDD3, 0xFFFB7185, 0xFFE11D48, 0xFF9F1239);
         resources["EpOrbShade"] = dark ? Shade(0xFF0A1022, 0xB3, from: 0.40) : Shade(0xFF172554, 0x4D, from: 0.45);
+        // Background silk (§8): two large soft spots drifting behind the panels.
+        resources["EpSilkA"] = Spot(dark ? 0x2960A5FAu : 0xD9FFFFFFu);
+        resources["EpSilkB"] = Spot(dark ? 0x1A93C5FDu : 0x6B93C5FDu);
         resources["EpOrbHalo"] = Halo(dark ? 0xA693C5FD : 0x9960A5FA);
         resources["EpOrbHaloFault"] = Halo(0x73F43F5E);
     }
@@ -234,6 +237,18 @@ internal static class ThemePalette
         brush.GradientStops.Add(new GradientStop(color, 0));
         brush.GradientStops.Add(new GradientStop(color, 0.58));
         brush.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(color.A * 0.45), color.R, color.G, color.B), 0.72));
+        brush.GradientStops.Add(new GradientStop(Color.FromArgb(0, color.R, color.G, color.B), 1));
+        brush.Freeze();
+        return brush;
+    }
+
+    // A soft spot that fades to nothing at the edge of its ellipse (CSS radial-gradient(closest-side, …) under a blur).
+    private static RadialGradientBrush Spot(uint argb)
+    {
+        var color = Argb(argb);
+        var brush = new RadialGradientBrush();
+        brush.GradientStops.Add(new GradientStop(color, 0));
+        brush.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(color.A * 0.5), color.R, color.G, color.B), 0.55));
         brush.GradientStops.Add(new GradientStop(Color.FromArgb(0, color.R, color.G, color.B), 1));
         brush.Freeze();
         return brush;

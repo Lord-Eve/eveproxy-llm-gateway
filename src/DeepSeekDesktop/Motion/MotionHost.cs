@@ -7,7 +7,7 @@ using System.Windows.Media.Animation;
 namespace DeepSeekDesktop;
 
 // Owns every continuous animation in a window (§5.1). Loops run only while the window is visible and not minimized;
-// hiding to the tray or minimizing pauses them, restoring resumes them, and with client-area animation turned off in
+// hiding to the tray or minimizing stops them, restoring starts them again, and with client-area animation turned off in
 // Windows they stay on their still frame.
 public sealed class MotionHost
 {
@@ -33,10 +33,11 @@ public sealed class MotionHost
     public IReadOnlyList<MotionLoop> Loops => loops;
 
     // The storyboard's animations must name their targets (Storyboard.Target or TargetName inside `scope`).
-    public MotionLoop Register(Storyboard storyboard, FrameworkElement scope)
+    // Very slow drifts can ask for fewer frames than the default.
+    public MotionLoop Register(Storyboard storyboard, FrameworkElement scope, int frameRate = FrameRate)
     {
         if (storyboard.IsFrozen) storyboard = storyboard.Clone();
-        Timeline.SetDesiredFrameRate(storyboard, FrameRate);
+        Timeline.SetDesiredFrameRate(storyboard, Math.Clamp(frameRate, 1, FrameRate));
         var loop = new MotionLoop(this, storyboard, scope);
         loops.Add(loop);
         return loop;
@@ -85,6 +86,7 @@ public sealed class MotionLoop
     }
 
     public bool IsWanted => wanted;
+    public int? FrameRate => Timeline.GetDesiredFrameRate(storyboard);
     public bool IsRunning => begun && !paused;
     public bool IsPaused => begun && paused;
 
@@ -103,10 +105,11 @@ public sealed class MotionLoop
         }
         if (!host.IsActive)
         {
-            if (begun && !paused) { storyboard.Pause(scope); paused = true; }
+            // A paused clock keeps WPF's frame timer ticking; stopping it lets a hidden window go idle. The loop starts
+            // again from its first frame when the window reappears, which nobody sees while the window comes back.
+            if (begun && !paused) { storyboard.Stop(scope); paused = true; }
             return;
         }
-        if (!begun) { storyboard.Begin(scope, true); begun = true; paused = false; }
-        else if (paused) { storyboard.Resume(scope); paused = false; }
+        if (!begun || paused) { storyboard.Begin(scope, true); begun = true; paused = false; }
     }
 }

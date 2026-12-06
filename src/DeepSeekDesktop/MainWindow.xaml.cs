@@ -501,7 +501,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         finally { copying = false; }
     }
 
-    internal void ShowCopyButtonFeedback(Button button, int delayMs = 1200)
+    // The label reads 「✓ 已复制」 for about 1.3 s (§8, Dur.CopyFeedback).
+    internal void ShowCopyButtonFeedback(Button button, int delayMs = 1300)
     {
         bool hadPending = pendingCopyRestores.TryGetValue(button, out var existing);
         object original = hadPending ? existing.OriginalContent : button.Content;

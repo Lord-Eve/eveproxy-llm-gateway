@@ -6,23 +6,33 @@ using System.Windows.Media;
 namespace DeepSeekDesktop;
 
 // Hosts the core card and channel list (the "stage"). At or above the design height the stage keeps its natural
-// size and stretches downwards; below it the whole stage scales down uniformly, so a 920×560 window shows it
-// complete instead of cutting off the list (§9). Its width shrinks with the scale, leaving the rest to the details.
+// size and stretches downwards; below it the whole stage scales down uniformly so it stays complete (§9), but never
+// below MinScale, where text would become too small to read: from there on the stage keeps that size and the
+// ScrollViewer around it scrolls. Its width shrinks with the scale, leaving the rest to the details.
 public sealed class StageScaler : Decorator
 {
+    // Height of the area the stage is shown in; inside a ScrollViewer the measure constraint is unbounded, so the
+    // viewport comes from outside.
+    public static readonly DependencyProperty ViewportHeightProperty = DependencyProperty.Register(nameof(ViewportHeight), typeof(double), typeof(StageScaler),
+        new FrameworkPropertyMetadata(double.NaN, FrameworkPropertyMetadataOptions.AffectsMeasure));
+
     private readonly ScaleTransform scale = new(1, 1);
 
     public double DesignHeight { get; set; } = 592;
+    public double MinScale { get; set; } = 0.8;
+    public double ViewportHeight { get => (double)GetValue(ViewportHeightProperty); set => SetValue(ViewportHeightProperty, value); }
 
     public double Scale => scale.ScaleX;
 
     protected override Size MeasureOverride(Size constraint)
     {
         if (Child == null) return new Size();
-        double height = double.IsInfinity(constraint.Height) ? DesignHeight : constraint.Height;
-        double factor = Factor(height);
-        Child.Measure(new Size(double.PositiveInfinity, Math.Max(height, DesignHeight)));
-        return new Size(Child.DesiredSize.Width * factor, double.IsInfinity(constraint.Height) ? Child.DesiredSize.Height : height);
+        double viewport = !double.IsInfinity(constraint.Height) ? constraint.Height
+            : !double.IsNaN(ViewportHeight) && ViewportHeight > 0 ? ViewportHeight
+            : DesignHeight;
+        double factor = Factor(viewport);
+        Child.Measure(new Size(double.PositiveInfinity, Math.Max(viewport / factor, DesignHeight)));
+        return new Size(Child.DesiredSize.Width * factor, Math.Max(viewport, DesignHeight * factor));
     }
 
     protected override Size ArrangeOverride(Size arrangeSize)
@@ -35,5 +45,5 @@ public sealed class StageScaler : Decorator
         return arrangeSize;
     }
 
-    private double Factor(double height) => height <= 0 ? 1 : Math.Min(1, height / DesignHeight);
+    private double Factor(double height) => height <= 0 ? 1 : Math.Clamp(height / DesignHeight, MinScale, 1);
 }
