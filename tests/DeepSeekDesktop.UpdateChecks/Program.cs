@@ -13,6 +13,33 @@ if (args.Length == 2 && args[0] == "--update-session")
     return;
 }
 
+// Packaging check: the split update assets of a built release parse with the client's own code and rebuild
+// exactly the full package, and a fresh installation of the release needs no runtime or engine download.
+if (args.Length == 3 && args[0] == "--release")
+{
+    string dist = Path.GetFullPath(args[1]); var version = Version.Parse(args[2]);
+    string name = $"DeepSeekDesktop-{version}-win-x64";
+    string work = Path.Combine(Path.GetTempPath(), "DeepSeekDesktop-release-check-" + Guid.NewGuid().ToString("N"));
+    try
+    {
+        var manifest = UpdateManifest.Parse(File.ReadAllText(Path.Combine(dist, UpdateManifest.FileName(version))), version);
+        string split = Path.Combine(work, "split"), full = Path.Combine(work, "full");
+        foreach (var component in manifest.Components)
+            UpdatePackage.ExtractComponent(Path.Combine(dist, UpdateManifest.PackageName(version, component.Name)), version, component, split);
+        UpdatePackage.ExtractVerified(Path.Combine(dist, name + ".zip"), Path.Combine(dist, name + ".zip.sha256"), version, full);
+        static List<string> Tree(string root) => Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
+            .Select(f => { using var stream = File.OpenRead(f); return Path.GetRelativePath(root, f).Replace('\\', '/').ToLowerInvariant() + " " + Convert.ToHexString(SHA256.HashData(stream)); })
+            .Order(StringComparer.Ordinal).ToList();
+        var fromComponents = Tree(split); var fromPackage = Tree(full);
+        if (!fromComponents.SequenceEqual(fromPackage)) throw new Exception("The component packages do not rebuild the full package.");
+        if (!manifest.Needed(full).Select(c => c.Name).SequenceEqual(new[] { UpdateManifest.App })) throw new Exception("A fresh installation must not need the runtime or engine packages again.");
+        Console.WriteLine($"PASS: the split update assets of {version} rebuild the full package ({fromPackage.Count} files: " +
+            string.Join(", ", manifest.Components.Select(c => $"{c.Name} {c.Files.Count}")) + ")");
+    }
+    finally { if (Directory.Exists(work)) Directory.Delete(work, true); }
+    return;
+}
+
 string? explicitUpdater = null;
 if (args.Length == 2 && args[0] == "--updater")
     explicitUpdater = Path.GetFullPath(args[1]);
@@ -38,7 +65,7 @@ void Archive(params (string Path, string Content)[] entries)
     using var file = File.OpenRead(zip);
     File.WriteAllText(checksum, Convert.ToHexString(SHA256.HashData(file)) + "  " + package + ".zip\n");
 }
-(string, string)[] Required() => new[] { (package + "/DeepSeekDesktop.exe", "new-app"), (package + "/DeepSeekDesktop.Updater.exe", "new-helper"), (package + "/engine/ds-free-api.exe", "new-engine"), (package + "/engine-lock.json", "fixture-lock") };
+(string, string)[] Required() => new[] { (package + "/DeepSeekDesktop.exe", "new-app"), (package + "/DeepSeekDesktop.Updater.exe", "new-helper"), (package + "/engine/ds-free-api.exe", "new-engine"), (package + "/engine-lock.json", "fixture-lock"), (package + "/runtime/host/fxr/10.0.16/hostfxr.dll", "new-fxr") };
 try
 {
     string staged = Path.Combine(root, "stage");
@@ -141,6 +168,12 @@ try
     foreach (string file in Directory.EnumerateFiles(AppContext.BaseDirectory)) File.Copy(file, Path.Combine(liveStage, Path.GetFileName(file)));
     File.Copy(Path.Combine(liveStage, "DeepSeekDesktop.UpdateChecks.exe"), Path.Combine(liveStage, UpdatePackage.Executable));
     File.WriteAllText(Path.Combine(liveInstall, UpdatePackage.Executable), "old-fixture");
+    // A runtime patch update: the previous runtime's version folder goes once the new version is confirmed.
+    foreach (var (relative, text) in new[] { ("runtime/host/fxr/10.0.15/hostfxr.dll", "old-fxr"), ("runtime/host/fxr/10.0.16/hostfxr.dll", "new-fxr") })
+    {
+        string path = Path.Combine(relative.StartsWith("runtime/host/fxr/10.0.15", StringComparison.Ordinal) ? liveInstall : liveStage, relative);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllText(path, text);
+    }
     using var parent = Process.Start(new ProcessStartInfo("cmd.exe", "/c ping -n 30 127.0.0.1 >nul") { UseShellExecute = false, CreateNoWindow = true })!;
     // Feed a frozen v0.4.0–v1.0.0 wire-format JSON payload so any breaking change to UpdatePlan's contract is caught.
     string planFile = Path.Combine(liveSession, "plan.json");
@@ -165,6 +198,8 @@ try
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         await helper.WaitForExitAsync(deadline.Token);
         Check(helper.ExitCode == 0 && File.Exists(Path.Combine(liveSession, "complete")) && File.Exists(Path.Combine(liveSession, "ready")), "The actual updater must launch the new desktop, observe readiness and complete successfully.");
+        Check(!Directory.Exists(Path.Combine(liveInstall, "runtime", "host", "fxr", "10.0.15")) && File.ReadAllText(Path.Combine(liveInstall, "runtime", "host", "fxr", "10.0.16", "hostfxr.dll")) == "new-fxr",
+            "After a confirmed runtime update the updater must remove the previous runtime's files and keep the new runtime.");
     }
     finally
     {

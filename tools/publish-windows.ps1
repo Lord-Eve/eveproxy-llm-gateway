@@ -115,6 +115,40 @@ try {
     Compress-Archive -LiteralPath $outputDir -DestinationPath $zipPath -CompressionLevel Optimal
     $hash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
     [IO.File]::WriteAllText($zipPath + '.sha256', $hash + '  ' + [IO.Path]::GetFileName($zipPath) + "`n", [Text.UTF8Encoding]::new($false))
+    # Split update assets: one package per component (app, private runtime, engine) and a manifest with the
+    # SHA-256 of every file, so an in-app update downloads the runtime and the engine only when they change.
+    # Components partition the package exactly as UpdateManifest.ComponentOf does.
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $components = [ordered]@{ app = [ordered]@{}; runtime = [ordered]@{}; engine = [ordered]@{} }
+    foreach ($file in @(Get-ChildItem $outputDir -Recurse -File | Sort-Object FullName)) {
+        $relative = $file.FullName.Substring($outputDir.Length + 1).Replace('\', '/')
+        $component = if ($relative.StartsWith('runtime/', [StringComparison]::OrdinalIgnoreCase)) { 'runtime' }
+            elseif ($relative.StartsWith('engine/', [StringComparison]::OrdinalIgnoreCase) -or $relative -ieq 'engine-lock.json' -or
+                ($relative.StartsWith('source/vendor/', [StringComparison]::OrdinalIgnoreCase) -and $relative.EndsWith('-source.tar.gz', [StringComparison]::OrdinalIgnoreCase))) { 'engine' }
+            else { 'app' }
+        $components[$component][$relative] = (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+    $manifestComponents = [ordered]@{}
+    foreach ($component in $components.Keys) {
+        if ($components[$component].Count -eq 0) { throw "The $component component is empty." }
+        $manifestComponents[$component] = [ordered]@{ files = $components[$component] }
+        $componentZip = $outputDir + '-' + $component + '.zip'
+        if (Test-Path $componentZip) { Remove-Item $componentZip }
+        $archive = [IO.Compression.ZipFile]::Open($componentZip, [IO.Compression.ZipArchiveMode]::Create)
+        try {
+            foreach ($relative in $components[$component].Keys) {
+                [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, (Join-Path $outputDir $relative), ($packageName + '/' + $relative), [IO.Compression.CompressionLevel]::Optimal)
+            }
+        } finally { $archive.Dispose() }
+        Write-Host ('Component: ' + $componentZip + ' (' + ([Math]::Round((Get-Item $componentZip).Length / 1MB, 1)).ToString([Globalization.CultureInfo]::InvariantCulture) + ' MB, ' + $components[$component].Count + ' files)')
+    }
+    $manifestPath = $outputDir + '.manifest.json'
+    [IO.File]::WriteAllText($manifestPath, ([ordered]@{ version = $version; components = $manifestComponents } | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
+    if (!$SkipValidatedChecks -and (Test-Path 'tests/DeepSeekDesktop.UpdateChecks/DeepSeekDesktop.UpdateChecks.csproj')) {
+        # The split assets must parse with the client's own code and rebuild exactly the full package.
+        dotnet run --project tests/DeepSeekDesktop.UpdateChecks -c Release -- --release (Join-Path $repoRoot 'dist') $version
+        if ($LASTEXITCODE -ne 0) { throw 'Split update assets do not match the full package.' }
+    }
     Write-Host ('Package: ' + $zipPath)
 } finally {
     if ($fixturePath -and (Test-Path $fixturePath)) { Remove-Item $fixturePath -Force }

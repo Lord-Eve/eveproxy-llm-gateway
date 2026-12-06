@@ -56,4 +56,5 @@ jobs:
           path: |
             dist/*.zip
             dist/*.sha256
+            dist/*.manifest.json
 

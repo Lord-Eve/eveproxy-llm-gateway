@@ -47,7 +47,9 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $tag = $env:RELEASE_TAG
           if ($tag -notmatch '^v\d+\.\d+\.\d+$') { throw 'Expected an existing numeric version tag.' }
-          $zipName = "DeepSeekDesktop-$($tag.Substring(1))-win-x64.zip"
+          $package = "DeepSeekDesktop-$($tag.Substring(1))-win-x64"
+          # The full package and its checksum, then the split update: three component packages and their manifest.
+          $expected = @("$package.zip", "$package.zip.sha256", "$package-app.zip", "$package-runtime.zip", "$package-engine.zip", "$package.manifest.json")
           $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
           $uri = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/releases/tags/$tag"
           $release = $null
@@ -60,10 +62,10 @@ jobs:
           $complete = $false
           if ($release) {
             $names = @($release.assets | Where-Object { $_.size -gt 0 } | ForEach-Object { $_.name })
-            $complete = $zipName -in $names -and "$zipName.sha256" -in $names
+            $complete = @($expected | Where-Object { $_ -notin $names }).Count -eq 0
           }
           "complete=$($complete.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
-          if ($complete) { Write-Host "Release $tag already has both assets; nothing to publish." }
+          if ($complete) { Write-Host "Release $tag already has every asset; nothing to publish." }
       - uses: actions/checkout@v7
         if: steps.release-state.outputs.complete != 'true'
         with:
@@ -94,6 +96,7 @@ jobs:
           path: |
             dist/*.zip
             dist/*.sha256
+            dist/*.manifest.json
       - name: Publish release
         if: steps.release-state.outputs.complete != 'true'
         shell: pwsh
@@ -104,13 +107,35 @@ jobs:
           $tag = $env:RELEASE_TAG
           $notes = "docs/releases/$tag.md"
           if (!(Test-Path $notes)) { throw "Missing release notes: $notes" }
-          $assets = @(Get-ChildItem dist -File | Where-Object { $_.Name -like '*.zip' -or $_.Name -like '*.sha256' } | ForEach-Object { $_.FullName })
-          if ($assets.Count -ne 2) { throw 'Expected one ZIP and one SHA-256 file.' }
-          $zipName = "DeepSeekDesktop-$($tag.Substring(1))-win-x64.zip"
+          $package = "DeepSeekDesktop-$($tag.Substring(1))-win-x64"
+          $zipName = "$package.zip"
           $hashName = "$zipName.sha256"
+          $manifestName = "$package.manifest.json"
+          $componentNames = @('app', 'runtime', 'engine') | ForEach-Object { "$package-$_.zip" }
+          $expected = @($zipName, $hashName) + $componentNames + $manifestName
+          $built = @(Get-ChildItem dist -File | Where-Object { $_.Name -like '*.zip' -or $_.Name -like '*.sha256' -or $_.Name -like '*.json' })
+          if ($built.Count -ne $expected.Count -or @($expected | Where-Object { !(Test-Path (Join-Path 'dist' $_)) }).Count) { throw 'Unexpected release asset names.' }
+          $assets = @($expected | ForEach-Object { (Resolve-Path (Join-Path 'dist' $_)).Path })
           $zipPath = Join-Path 'dist' $zipName
           $hashPath = Join-Path 'dist' $hashName
-          if (!(Test-Path $zipPath) -or !(Test-Path $hashPath)) { throw 'Unexpected release asset names.' }
+          function Get-ZipContent([string]$Path) {
+            Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+            $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $Path).Path)
+            $sha = [Security.Cryptography.SHA256]::Create()
+            try {
+              $lines = foreach ($entry in $archive.Entries) {
+                if ($entry.FullName.EndsWith('/')) { continue }
+                $stream = $entry.Open()
+                try { $hash = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '') } finally { $stream.Dispose() }
+                $entry.FullName.Replace('\', '/') + ' ' + $hash
+              }
+              ($lines | Sort-Object) -join "`n"
+            } finally { $sha.Dispose(); $archive.Dispose() }
+          }
+          function Get-ManifestFiles([string]$Path, [string]$Component) {
+            $files = (Get-Content $Path -Raw | ConvertFrom-Json).components.$Component.files
+            (@($files.PSObject.Properties | ForEach-Object { "$($_.Name) $($_.Value)" }) | Sort-Object) -join "`n"
+          }
           $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
           $uri = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/releases/tags/$tag"
           function Get-ExistingRelease {
@@ -130,37 +155,69 @@ jobs:
           }
           if ($release.draft) { throw "Release $tag is a draft; review it before publishing." }
           $existing = @($release.assets | ForEach-Object { $_.name })
-          $invalid = @($release.assets | Where-Object { $_.name -in @($zipName, $hashName) -and $_.size -le 0 })
+          $invalid = @($release.assets | Where-Object { $_.name -in $expected -and $_.size -le 0 })
           if ($invalid.Count) { throw 'An existing release asset is empty; review it instead of overwriting it.' }
-          if ($zipName -in $existing -and $hashName -in $existing) {
-            Write-Host "Release $tag already has both assets; nothing to publish."
+          if (!@($expected | Where-Object { $_ -notin $existing }).Count) {
+            Write-Host "Release $tag already has every asset; nothing to publish."
             $global:LASTEXITCODE = 0
             return
           }
           $tempDir = Join-Path $env:RUNNER_TEMP ('release-repair-' + [Guid]::NewGuid().ToString('N'))
           New-Item $tempDir -ItemType Directory | Out-Null
           try {
-            if ($zipName -in $existing) {
+            $missing = @()
+            if ($zipName -in $existing -and $hashName -notin $existing) {
               # Hash the published ZIP, since a rebuild can produce different ZIP bytes.
               gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern $zipName --dir $tempDir
               if ($LASTEXITCODE -ne 0) { throw 'Could not download the published ZIP to restore its checksum.' }
               $hash = (Get-FileHash (Join-Path $tempDir $zipName) -Algorithm SHA256).Hash.ToLowerInvariant()
-              $hashPath = Join-Path $tempDir $hashName
-              [IO.File]::WriteAllText($hashPath, "$hash  $zipName`n", [Text.UTF8Encoding]::new($false))
-              $missing = @($hashPath)
-            } elseif ($hashName -in $existing) {
+              $restoredHash = Join-Path $tempDir $hashName
+              [IO.File]::WriteAllText($restoredHash, "$hash  $zipName`n", [Text.UTF8Encoding]::new($false))
+              $missing = @($restoredHash)
+            } elseif ($hashName -in $existing -and $zipName -notin $existing) {
               gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern $hashName --dir $tempDir
               if ($LASTEXITCODE -ne 0) { throw 'Could not download the published checksum.' }
               $checksum = [IO.File]::ReadAllText((Join-Path $tempDir $hashName)).Trim()
               $hash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
               if ($checksum -cne "$hash  $zipName") { throw 'The rebuilt ZIP does not match the published checksum; existing assets were preserved. Recover the original ZIP from the build artifacts.' }
               $missing = @($zipPath)
-            } else {
+            } elseif ($zipName -notin $existing) {
               $missing = @($zipPath, $hashPath)
             }
+            # A missing split asset is added only if it agrees with what is already published: components must
+            # have exactly the files of a published manifest, and a manifest describing the rebuild is added
+            # only after every published component turned out identical to the rebuild.
+            $missingComponents = @($componentNames | Where-Object { $_ -notin $existing })
+            if ($manifestName -in $existing) {
+              if ($missingComponents.Count) {
+                gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern $manifestName --dir $tempDir
+                if ($LASTEXITCODE -ne 0) { throw 'Could not download the published update manifest.' }
+                foreach ($name in $missingComponents) {
+                  $component = $name.Substring($package.Length + 1).Replace('.zip', '')
+                  if ((Get-ManifestFiles (Join-Path $tempDir $manifestName) $component) -cne (Get-ManifestFiles (Join-Path 'dist' $manifestName) $component)) {
+                    throw 'A rebuilt update component does not match the published manifest; existing assets were preserved.'
+                  }
+                }
+              }
+            } else {
+              foreach ($name in @($componentNames | Where-Object { $_ -in $existing })) {
+                gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern $name --dir $tempDir
+                if ($LASTEXITCODE -ne 0) { throw 'Could not download a published update component.' }
+                if ((Get-ZipContent (Join-Path $tempDir $name)) -cne (Get-ZipContent (Join-Path 'dist' $name))) {
+                  throw 'A published update component differs from the rebuild; existing assets were preserved. Clients use the full package until it is reviewed.'
+                }
+              }
+            }
+            $missing += @($missingComponents | ForEach-Object { Join-Path 'dist' $_ })
             # Never replace assets that users may already have downloaded.
-            gh release upload $tag @missing --repo $env:GITHUB_REPOSITORY
-            if ($LASTEXITCODE -ne 0) { throw 'Missing release asset upload failed.' }
+            if ($missing.Count) {
+              gh release upload $tag @missing --repo $env:GITHUB_REPOSITORY
+              if ($LASTEXITCODE -ne 0) { throw 'Missing release asset upload failed.' }
+            }
+            if ($manifestName -notin $existing) {
+              gh release upload $tag (Join-Path 'dist' $manifestName) --repo $env:GITHUB_REPOSITORY
+              if ($LASTEXITCODE -ne 0) { throw 'Missing release asset upload failed.' }
+            }
           } finally {
             Remove-Item $tempDir -Recurse -Force
           }

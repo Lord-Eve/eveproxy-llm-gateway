@@ -14,6 +14,9 @@ public static class UpdatePackage
 {
     public const string Executable = "DeepSeekDesktop.exe";
     public const string Updater = "DeepSeekDesktop.Updater.exe";
+    // The desktop's private .NET runtime folder (AppHostRelativeDotNet in tools/publish-windows.ps1).
+    public const string RuntimeFolder = "runtime";
+    internal const int MaxFiles = 20000;
     private static readonly TimeSpan DefaultFileRetryWindow = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan DefaultRollbackRetryWindow = TimeSpan.FromSeconds(15);
     private static readonly Regex TemporarySuffix = new(@"\.update-[0-9a-f]{32}$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -38,6 +41,7 @@ public static class UpdatePackage
         NoLinks(target); NoLinks(session);
     }
 
+    // The full release package: the fallback when a release has no split components, and what users unpack by hand.
     public static void ExtractVerified(string zip, string checksum, Version version, string destination)
     {
         string expectedName = $"DeepSeekDesktop-{version}-win-x64.zip";
@@ -48,11 +52,59 @@ public static class UpdatePackage
         NoLinks(destination);
         if (Directory.Exists(destination)) throw new IOException("更新暂存目录已经存在。");
         using var archive = ZipFile.OpenRead(zip);
+        var files = ReadEntries(archive, version);
+        var names = files.Select(f => f.Relative).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (string required in new[] { Executable, Updater, "engine/ds-free-api.exe", "engine-lock.json" })
+            if (!names.Contains(required)) throw new InvalidDataException("更新包缺少必要程序文件。");
+        if (!names.Any(IsHostResolver)) throw new InvalidDataException("更新包缺少程序运行时。");
+        // Validate the whole archive before creating any extracted file.
+        Directory.CreateDirectory(destination);
+        try
+        {
+            foreach (var (entry, relative) in files)
+            {
+                string path = Path.Combine(destination, relative.Replace('/', Path.DirectorySeparatorChar));
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                entry.ExtractToFile(path);
+            }
+        }
+        catch { Directory.Delete(destination, true); throw; }
+    }
+
+    // One split component of a release. The package must hold exactly the files the release manifest lists for
+    // the component, and each file must have the manifest's SHA-256; its files are added to the staging
+    // directory, which the other downloaded components share (components never share a path).
+    public static void ExtractComponent(string zip, Version version, UpdateComponent component, string destination)
+    {
+        NoLinks(destination);
+        using var archive = ZipFile.OpenRead(zip);
+        var files = ReadEntries(archive, version);
+        if (files.Count != component.Files.Count || files.Any(f => !component.Files.ContainsKey(f.Relative)))
+            throw new InvalidDataException("更新组件与更新清单不一致。");
+        // Validate the whole package before creating any extracted file; contents are hashed while extracting.
+        Directory.CreateDirectory(destination);
+        byte[] buffer = new byte[81920];
+        foreach (var (entry, relative) in files)
+        {
+            string path = Path.Combine(destination, relative.Replace('/', Path.DirectorySeparatorChar));
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            using var input = entry.Open();
+            using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            for (int read; (read = input.Read(buffer, 0, buffer.Length)) > 0;) { digest.AppendData(buffer, 0, read); output.Write(buffer, 0, read); }
+            if (!Convert.ToHexString(digest.GetHashAndReset()).Equals(component.Files[relative], StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("更新组件 SHA-256 校验失败，请重新下载。");
+        }
+    }
+
+    // Every file entry of a release archive, by '/'-separated path relative to the package folder.
+    private static List<(ZipArchiveEntry Entry, string Relative)> ReadEntries(ZipArchive archive, Version version)
+    {
         string prefix = $"DeepSeekDesktop-{version}-win-x64/";
         var files = new List<(ZipArchiveEntry Entry, string Relative)>();
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         long expanded = 0;
-        if (archive.Entries.Count > 20000) throw new InvalidDataException("更新包文件数量异常。");
+        if (archive.Entries.Count > MaxFiles) throw new InvalidDataException("更新包文件数量异常。");
         foreach (var entry in archive.Entries)
         {
             string name = entry.FullName.Replace('\\', '/');
@@ -60,30 +112,65 @@ public static class UpdatePackage
                 throw new InvalidDataException("更新包包含非预期目录或链接。");
             string relative = name[prefix.Length..].TrimEnd('/');
             if (relative.Length == 0) continue;
-            foreach (string part in relative.Split('/'))
-                if (part.Length == 0 || part is "." or ".." || part.EndsWith('.') || part.EndsWith(' ') || part.Any(c => c < 32 || ":<>\"|?*".Contains(c)) ||
-                    Regex.IsMatch(part, @"^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(\.|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
-                    throw new InvalidDataException("更新包包含不安全的文件路径。");
+            CheckRelative(relative);
             if (name.EndsWith('/')) continue;
             if (!names.Add(relative)) throw new InvalidDataException("更新包包含重复文件。");
             expanded = checked(expanded + entry.Length);
             if (expanded > 2L * 1024 * 1024 * 1024) throw new InvalidDataException("更新包解压大小异常。");
-            files.Add((entry, relative.Replace('/', Path.DirectorySeparatorChar)));
+            files.Add((entry, relative));
         }
-        foreach (string required in new[] { Executable, Updater, "engine/ds-free-api.exe", "engine-lock.json" })
-            if (!names.Contains(required)) throw new InvalidDataException("更新包缺少必要程序文件。");
-        // Validate the whole archive before creating any extracted file.
-        Directory.CreateDirectory(destination);
+        return files;
+    }
+
+    // Rejects a '/'-separated relative path that Windows would not keep as written inside the installation.
+    public static void CheckRelative(string relative)
+    {
+        foreach (string part in relative.Split('/'))
+            if (part.Length == 0 || part is "." or ".." || part.EndsWith('.') || part.EndsWith(' ') || part.Any(c => c < 32 || ":<>\"|?*".Contains(c)) ||
+                Regex.IsMatch(part, @"^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(\.|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                throw new InvalidDataException("更新包包含不安全的文件路径。");
+    }
+
+    // `runtime/host/fxr/<version>/hostfxr.dll`: the resolver the desktop's application host loads first.
+    public static bool IsHostResolver(string relative)
+    {
+        string[] parts = relative.Split('/');
+        return parts.Length == 5 && parts[0].Equals(RuntimeFolder, StringComparison.OrdinalIgnoreCase) && parts[1].Equals("host", StringComparison.OrdinalIgnoreCase) &&
+            parts[2].Equals("fxr", StringComparison.OrdinalIgnoreCase) && parts[4].Equals("hostfxr.dll", StringComparison.OrdinalIgnoreCase);
+    }
+
+    // After the new version has confirmed its start: delete private-runtime files that the newly installed runtime
+    // does not have, such as the version folders of an earlier .NET patch. The staged runtime is the complete new
+    // runtime, and the previous version, which needed the old files, can no longer be restored. Best effort: a
+    // file that cannot be deleted stays, links are never followed, and nothing outside runtime\ is touched.
+    public static void PruneRuntime(string staged, string target)
+    {
+        string fresh = Path.Combine(staged, RuntimeFolder), installed = Path.Combine(target, RuntimeFolder);
         try
         {
-            foreach (var (entry, relative) in files)
+            if (!Directory.Exists(fresh) || !Directory.Exists(installed)) return;
+            NoLinks(installed);
+            var keep = new HashSet<string>(Directory.EnumerateFiles(fresh, "*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(fresh, f)), StringComparer.OrdinalIgnoreCase);
+            void Sweep(string directory)
             {
-                string path = Path.Combine(destination, relative);
-                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                entry.ExtractToFile(path);
+                foreach (string entry in Directory.EnumerateFileSystemEntries(directory).ToList())
+                {
+                    try
+                    {
+                        var attributes = File.GetAttributes(entry);
+                        if ((attributes & FileAttributes.ReparsePoint) != 0) continue;
+                        if ((attributes & FileAttributes.Directory) == 0) { if (!keep.Contains(Path.GetRelativePath(installed, entry))) TryDeleteQuietly(entry); continue; }
+                        Sweep(entry);
+                        if (!Directory.EnumerateFileSystemEntries(entry).Any()) Directory.Delete(entry);
+                    }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
             }
+            Sweep(installed);
         }
-        catch { Directory.Delete(destination, true); throw; }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     // Only replace package files; unrelated files and the external DPAPI data directory are preserved.

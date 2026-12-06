@@ -3,8 +3,8 @@
   <h1>EveProxy</h1>
   <p>面向 Windows 11 x64 的本地多通道 AI 接口网关，在 <code>127.0.0.1</code> 提供统一的 OpenAI 兼容 API</p>
   <p>
-    <a href="https://github.com/Lord-Eve/deepseek-desktop/actions/workflows/windows.yml"><img src="https://github.com/Lord-Eve/deepseek-desktop/actions/workflows/windows.yml/badge.svg" alt="Windows build and checks" /></a>
-    <a href="https://github.com/Lord-Eve/deepseek-desktop/releases"><img src="https://img.shields.io/github/v/release/Lord-Eve/deepseek-desktop?label=release" alt="Release" /></a>
+    <a href="https://github.com/Lord-Eve/eveproxy-llm-gateway/actions/workflows/windows.yml"><img src="https://github.com/Lord-Eve/eveproxy-llm-gateway/actions/workflows/windows.yml/badge.svg" alt="Windows build and checks" /></a>
+    <a href="https://github.com/Lord-Eve/eveproxy-llm-gateway/releases"><img src="https://img.shields.io/github/v/release/Lord-Eve/eveproxy-llm-gateway?label=release" alt="Release" /></a>
     <img src="https://img.shields.io/badge/platform-Windows%2011%20x64-4263EB" alt="Windows 11 x64" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="GPL-3.0" /></a>
   </p>
@@ -56,7 +56,7 @@ Exa MCP 等外部工具统一由接入客户端自身托管和执行；EveProxy 
 
 ## 快速上手
 
-1. 前往 [Releases](https://github.com/Lord-Eve/deepseek-desktop/releases) 下载最新的 `DeepSeekDesktop-{版本}-win-x64.zip`，完整解压到当前用户可写的固定目录，运行 `DeepSeekDesktop.exe`（不要单独移走主程序，同级 `engine/` 与 `runtime/` 目录需保留在原位）。
+1. 前往 [Releases](https://github.com/Lord-Eve/eveproxy-llm-gateway/releases) 下载最新的 `DeepSeekDesktop-{版本}-win-x64.zip`，完整解压到当前用户可写的固定目录，运行 `DeepSeekDesktop.exe`（不要单独移走主程序，同级 `engine/` 与 `runtime/` 目录需保留在原位）。
 2. 在左侧`通道与账号`选择要使用的服务通道，点击`+ 添加账号`完成官方浏览器授权或填入凭据。各通道取凭据的具体步骤与上游限制可直接展开界面底部的`凭据获取方式与协议边界`查看。
 3. 点击右上角`启动服务`。状态变为运行中后，点击顶栏的`复制地址`与`复制 Key`填入客户端；也可切到`接入与测试`页先点`探测 /v1/models（不发对话）`，再按需点`发送测试消息`实测真实回复。
 
@@ -102,7 +102,7 @@ DeepSeekDesktop.exe --start-service --tray
 
 开机瞬间系统网络可能尚未就绪，脚本可等待网络连通后再启动，或在首次失败后再次执行 `--start-service` 让运行中的实例重试一次。新进程的退出码不代表本地服务状态，脚本判断就绪请以 `http://127.0.0.1:22217/v1/models`（或所改端口）是否正常响应为准。
 
-软件内更新位于`设置与更新` → `版本更新与本机数据`（0.4.0 及以上版本可用）。程序通过本机已登录且具备仓库访问权限的 GitHub CLI（`gh`）检查新版、下载发布包与 `.sha256` 校验文件，校验通过后退出主进程，由独立的 `DeepSeekDesktop.Updater.exe` 替换文件并重新启动，失败时自动尝试回滚备份。若在 Clash TUN 等透明代理下遇到下载停在 0%，可在`设置与更新`填入本地 HTTP 代理端口（例如 `http://127.0.0.1:7897`）后重试。底层可执行文件名与数据目录保持向后兼容，旧版直接点击软件内更新即可保留全部加密账号。
+软件内更新位于`设置与更新` → `版本更新与本机数据`（0.4.0 及以上版本可用）。程序通过本机已登录的 GitHub CLI（`gh`）检查新版。发布页除完整压缩包外，还提供程序、运行时、引擎三个组件包和一份列出每个文件 SHA-256 的更新清单：程序先下载清单，比对本机 `runtime/` 与 `engine/` 中的文件，只下载有变化的组件（平时只有约 5 MB 的程序包，升级 .NET 补丁或引擎时才下载对应组件），逐文件校验后退出主进程，由独立的 `DeepSeekDesktop.Updater.exe` 替换文件并重新启动，失败时自动尝试回滚备份；新版确认启动后才清理旧版运行时留下的文件。发布页缺少组件包时，退回下载完整压缩包与 `.sha256` 校验文件。从 1.0.3 及更早版本更新时仍会下载一次完整压缩包，此后改为按组件更新。若在 Clash TUN 等透明代理下遇到下载停在 0%，可在`设置与更新`填入本地 HTTP 代理端口（例如 `http://127.0.0.1:7897`）后重试。底层可执行文件名与数据目录保持向后兼容，旧版直接点击软件内更新即可保留全部加密账号。
 
 ## 凭据安全与本地存储边界
 

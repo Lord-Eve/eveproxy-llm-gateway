@@ -453,10 +453,20 @@ def expand_alternatives(alternatives: str) -> list[str]:
 
 
 def zip_rules() -> dict:
-    body = member_body(read("src/DeepSeekDesktop.Core/UpdatePackage.cs"), r"\bvoid ExtractVerified\(", "ExtractVerified")
-    flat = squash(body)
-    loop = re.search(r"foreach \(string part in relative\.Split\('/'\)\) if \((.*?)\) throw new InvalidDataException", flat)
-    checks = loop.group(1) if loop else ""
+    package = read("src/DeepSeekDesktop.Core/UpdatePackage.cs")
+    manifest = squash(read("src/DeepSeekDesktop.Core/UpdateManifest.cs"))
+    entries = squash(member_body(package, r"\bList<\(ZipArchiveEntry Entry, string Relative\)> ReadEntries\(", "ReadEntries"))
+    relative = squash(member_body(package, r"\bvoid CheckRelative\(", "CheckRelative"))
+    # Every path that reaches the file system goes through CheckRelative: the entries of the full package and of
+    # each component package (ReadEntries), and the manifest paths that are read from the installation.
+    routed = (
+        "CheckRelative(relative);" in entries
+        and all("var files = ReadEntries(archive, version);" in squash(member_body(package, rf"\bvoid {m}\(", m))
+                for m in ("ExtractVerified", "ExtractComponent"))
+        and "UpdatePackage.CheckRelative(file.Name);" in manifest
+    )
+    loop = re.search(r"foreach \(string part in relative\.Split\('/'\)\) if \((.*?)\) throw new InvalidDataException", relative)
+    checks = loop.group(1) if loop and routed else ""
     chars = re.search(r'c < (\d+) \|\| "((?:[^"\\]|\\.)*)"\.Contains\(c\)', checks)
     reserved = re.search(r'Regex\.IsMatch\(part, @"\^\(([^)]*)\)\(\\\.\|\$\)"', checks)
     return {
@@ -467,7 +477,7 @@ def zip_rules() -> dict:
         "rejectsDotNames": 'part is "." or ".."' in checks,
         "rejectsTrailingDot": "part.EndsWith('.')" in checks,
         "rejectsTrailingSpace": "part.EndsWith(' ')" in checks,
-        "normalizesBackslash": "string name = entry.FullName.Replace('\\\\', '/');" in flat,
+        "normalizesBackslash": "string name = entry.FullName.Replace('\\\\', '/');" in entries,
     }
 
 

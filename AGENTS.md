@@ -20,7 +20,7 @@
 - 核心回归：`dotnet run --project tests/DeepSeekDesktop.Checks -c Release`。
 - Windows 原生回归：`dotnet run --project tests/DeepSeekDesktop.WindowsChecks -c Release`。
 - Grok 契约回归：`dotnet run --project tests/DeepSeekDesktop.GrokChecks -c Release`，仅使用本地模拟 OAuth 和上游，不读真实登录态、不消耗额度。
-- 更新回归：`dotnet run --project tests/DeepSeekDesktop.UpdateChecks -c Release`，仅创建临时软件目录，验证校验、路径限制、文件占用回滚和更新组件重启。不得用真实软件目录试装。
+- 更新回归：`dotnet run --project tests/DeepSeekDesktop.UpdateChecks -c Release`，仅创建临时软件目录，验证校验、路径限制、文件占用回滚、运行时补丁更新后的旧文件清理和更新组件重启；打包脚本另以 `--release` 确认三个组件包与完整包逐文件一致。不得用真实软件目录试装。
 - 形式化验证：`python verification/run.py`，Lean 证明分层、信任边界与更新路径安全，TLC 检查服务启停与记忆、软件内更新与回滚、清言调度与会话续接。修改工程引用、监听或鉴权、更新守卫、压缩包校验后运行 `python verification/extract_architecture.py` 更新事实；修改上述业务流程时同步更新对应 TLA+ 模型。不得用 `sorry`、`admit`、`native_decide` 或删除性质的方式让检查通过。
 - 端到端界面检查：`dotnet run --project tests/DeepSeekDesktop.E2E -c Release`（可加 `-- --app <DeepSeekDesktop.exe>`），仅在 Windows 运行，通过 UI 自动化驱动真实程序，使用临时数据目录、虚构凭据和伪造 `gh`，不连接上游、不读取用户设置；只有 CI 传 `--clipboard` 写剪贴板。界面改动应保持可交互控件有无障碍名称。
 - 引擎契约回归：先用核心检查的 `--fixture fixture.toml` 生成假配置，再运行 `python tests/engine_contract.py --engine engine/ds-free-api.exe --config fixture.toml`。测试仅连接本地假上游，不需要真实账号。

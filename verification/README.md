@@ -34,7 +34,7 @@ python verification/extract_architecture.py --check  # CI 用：确认已提交�
 | 发布方式 | `Architecture/Rules.lean`、`Conformance.lean` | 主程序以依赖框架的单文件发布，应用程序主机只在相对路径 `runtime`（由不含分隔符、冒号和 `..` 的路径段组成）中查找 .NET，从不使用系统或 `DOTNET_ROOT` 中的 .NET；更新器以自包含单文件发布，替换 `runtime\` 不影响执行替换的程序；私有运行时位于安装目录之内，安装、回滚或清理其中任何文件都属于安装目录内的操作，因而被下文的 `settings.dpapi` 安全定理覆盖 |
 | 本地 API 信任边界 | `Security/Model.lean` | 所有监听（Kestrel、端口探测、引擎 TOML）都绑定回环；四个 C# 网关在读取请求或写回响应前都先调用 `CheckLocalAccessAsync`；在“本地 Key → 跨源 → 就绪”的检查顺序下，被放行的请求必然携带正确的本地 Key、不来自网页、且服务已就绪，缺少 Key 的调用方无论服务是否就绪都只得到同一个 401；管理 JWT 只发往 `/admin/`，本地 Key 只发往 `/v1/`；引擎 CORS 为空、网页登录被禁用、管理密钥 256 位、本地 Key 192 位 |
 | 更新路径 | `Update/Paths.lean`、`Update/Guards.lean` | `UpdatePackage.Within` 的字符串前缀判断（追加分隔符、忽略大小写）恰好等价于“按路径分段严格位于其内”，并给出不追加分隔符时把 `C:\app2` 误判为位于 `C:\app` 之内的反例；从代码实际执行的判断出发证明：`PrepareAsync` 守卫通过后，更新的任何写入、替换、删除以及运行目录清理都不会触及 `settings.dpapi`；`ValidateInstall` 通过后安装目录与更新会话互不重叠 |
-| 更新包解压 | `Update/Zip.lean` | 通过逐段校验的 ZIP 条目都解压到暂存目录内且名称不变（`..`、盘符、尾随点与空格、分隔符替换均无法逃逸），并给出未校验条目逃逸的反例；Microsoft 文档列出的全部设备名（含 `COM¹²³`、`LPT¹²³`，任意大小写与扩展名）都会被拒绝 |
+| 更新包解压 | `Update/Zip.lean` | 完整包与三个组件包的每个条目、更新清单列出的每个路径都经过同一个逐段校验（提取脚本确认这些调用都存在）；通过校验的 ZIP 条目都解压到暂存目录内且名称不变（`..`、盘符、尾随点与空格、分隔符替换均无法逃逸），并给出未校验条目逃逸的反例；Microsoft 文档列出的全部设备名（含 `COM¹²³`、`LPT¹²³`，任意大小写与扩展名）都会被拒绝 |
 
 ## TLA+：业务逻辑
 
@@ -44,12 +44,13 @@ python verification/extract_architecture.py --check  # CI 用：确认已提交�
 | --- | --- | --- |
 | `QingyanScheduler.tla` | `QingyanGateway.HandleAsync` | 同一账号不重叠；排队数不超过上限；任意时间窗口内不超过本机每小时上限；排队超时的请求不会被发送（不回复过时消息）；续接的网页会话只发往所属账号；被保留用于续接的网页会话不会变成无人负责删除的孤儿 |
 | `ServiceLifecycle.tla` | `MainWindow.Service.cs`、`Initialize`、`QuitAsync`、`EngineHost`、`ServiceLaunch` | 引擎启动/停止互斥；点击停止后始终记住“停止”，与之重叠的启动、`--start-service`、更新恢复与重新启动都不会覆盖；退出不算停止，且程序退出时引擎已停止；自动启动失败不弹窗；每次启动、停止与退出都会结束 |
-| `UpdateInstall.tla` | 更新器 `Program.cs`、`UpdatePackage.InstallAsync`、`UpdateService.ConfirmRestart` | 旧程序可能仍在运行时不触碰任何文件；确认完成前被覆盖的原文件始终在备份中；只在一致的安装上启动程序（新版全部为新文件、回滚后重启的旧版全部为原文件）；`complete` 意味着新版本已确认运行；更新器必然结束，结果为全部新版、全部原版，或回滚失败时原文件仍在备份中 |
+| `UpdateInstall.tla` | 更新器 `Program.cs`、`UpdatePackage.InstallAsync`、`UpdatePackage.PruneRuntime`、`UpdateService.ConfirmRestart` | 只替换需要下载的组件中的文件，未变化的组件不受影响；旧程序可能仍在运行时不触碰任何文件；确认完成前被覆盖的原文件始终在备份中；旧版运行时的文件只在新版确认启动后才清理；只在一致的安装上启动程序（新版全部为新文件、回滚后重启的旧版全部为原文件且运行时完整）；`complete` 意味着新版本已确认运行；更新器必然结束，结果为全部新版、全部原版，或回滚失败时原文件仍在备份中 |
 
 首行带 `EXPECT:` 的配置必须违反指定性质，用来证明这些性质能发现问题而不是空洞成立：
 
 - `QingyanSchedulerUnfixed.cfg`：修复前的代码，TLC 找到 8 步的会话泄漏反例。
 - `ServiceLifecycleNoStopGuard.cfg`、`ServiceLifecycleNoQuitGuard.cfg`：分别去掉代码中的 `stops == stopRequests` 与 `!quitting` 守卫后，“记住停止”和“退出不改变记忆状态”被违反。
+- `UpdateInstallEarlyPrune.cfg`：若在替换文件期间就清理旧版运行时，更新失败回滚后会在缺少运行时的安装上重启旧版本，“只在一致的安装上启动”被违反。
 - `UpdateInstallUserLaunch.cfg`：已知限制，见下文。
 
 ## 本次验证发现并已修复的问题

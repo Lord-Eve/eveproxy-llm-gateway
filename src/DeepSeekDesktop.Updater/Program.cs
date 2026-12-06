@@ -49,6 +49,8 @@ try
         });
     }
     finally { restarted?.Dispose(); }
+    // The new version runs and the old one can no longer be restored: drop runtime files only the old one used.
+    UpdatePackage.PruneRuntime(Path.Combine(plan.SessionDirectory, "staged"), plan.InstallDirectory);
     File.WriteAllText(Path.Combine(plan.SessionDirectory, "complete"), plan.Version);
     // The small running updater is removed by the application on the next normal startup.
     foreach (string directory in new[] { "staged", "backup" })
