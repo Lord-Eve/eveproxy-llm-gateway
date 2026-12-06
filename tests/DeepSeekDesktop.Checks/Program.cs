@@ -87,6 +87,172 @@ Check(DownloadWatch.Report(200_000_000, sized.PackageSize).Fraction == 1 && Down
 var watch = new DownloadWatch(TimeSpan.FromSeconds(60)); var clock = DateTimeOffset.UnixEpoch;
 Check(!watch.Stalled(0, clock) && !watch.Stalled(0, clock.AddSeconds(59)) && watch.Stalled(0, clock.AddSeconds(60)), "A download receiving no data for the stall limit must be reported as stalled.");
 Check(!watch.Stalled(10, clock.AddSeconds(61)) && !watch.Stalled(10, clock.AddSeconds(120)) && watch.Stalled(10, clock.AddSeconds(121)), "New data must restart the stall timer.");
+
+// Split updates: the release manifest, choosing components by the installed files, verified component
+// extraction and pruning of the previous runtime. Temporary directories only.
+string SplitRelease(string version, params string[] skip) => JsonSerializer.Serialize(new[] { new
+{
+    tag_name = "v" + version, draft = false,
+    assets = new[] { $"DeepSeekDesktop-{version}-win-x64.zip", UpdateManifest.FileName(new Version(version)) }
+        .Concat(UpdateManifest.Names.Select(n => UpdateManifest.PackageName(new Version(version), n)))
+        .Where(n => !skip.Contains(n)).Select((n, i) => new { name = n, size = 1000 + i }).ToArray()
+} });
+var split = UpdateFeed.Latest(SplitRelease("1.1.0"));
+Check(split.Split && split.ComponentSizes!["app"] == 1002 && split.ComponentSizes["runtime"] == 1003 && split.ComponentSizes["engine"] == 1004 && split.PackageSize == 1000,
+    "A release with a manifest and all three component packages must offer a split update with each package size.");
+Check(!UpdateFeed.Latest(SplitRelease("1.1.0", UpdateManifest.PackageName(new Version(1, 1, 0), "runtime"))).Split &&
+      !UpdateFeed.Latest(SplitRelease("1.1.0", UpdateManifest.FileName(new Version(1, 1, 0)))).Split,
+    "A release missing the manifest or any component package must fall back to the full package.");
+Check(UpdateFeed.ReleasesUrl == "https://github.com/" + UpdateFeed.Repository + "/releases", "Release links must point at the project's repository.");
+string Interrupted(string name, string field) => SplitRelease("1.1.0").Replace($"{{\"name\":\"{name}\",\"size\":", $"{{\"name\":\"{name}\",{field},\"ignored\":");
+Check(!UpdateFeed.Latest(Interrupted(UpdateManifest.PackageName(new Version(1, 1, 0), "runtime"), "\"size\":0")).Split &&
+      !UpdateFeed.Latest(Interrupted(UpdateManifest.FileName(new Version(1, 1, 0)), "\"state\":\"starter\",\"size\":5")).Split &&
+      UpdateFeed.Latest(Interrupted(UpdateManifest.FileName(new Version(1, 1, 0)), "\"state\":\"uploaded\",\"size\":5")).Split,
+    "A component or manifest left empty or unfinished by an interrupted upload must fall back to the full package.");
+Check(UpdateFeed.Latest("[" + SplitRelease("1.0.0")[1..^1] + "," + Interrupted("DeepSeekDesktop-1.1.0-win-x64.zip", "\"size\":0")[1..^1] + "]").Version == new Version(1, 0, 0),
+    "A release whose full package is empty must not be offered.");
+var plan = DownloadWatch.Report(512 * 1024, 1024 * 1024, "程序", "运行时与引擎未变化，无需下载；");
+Check(plan.Message.StartsWith("正在下载程序：0.5 / 1.0 MB（50%）", StringComparison.Ordinal) && plan.Message.Contains("运行时与引擎未变化，无需下载；完成后"), "Split download progress must name what is downloaded and what is not.");
+
+string splitRoot = Path.Combine(Path.GetTempPath(), "eveproxy-split-checks-" + Guid.NewGuid().ToString("N"));
+try
+{
+    var version = new Version(1, 1, 0);
+    string Hash(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
+    var files = new Dictionary<string, string>
+    {
+        ["DeepSeekDesktop.exe"] = "app-1.1.0", ["DeepSeekDesktop.Updater.exe"] = "updater-1.1.0", ["docs/README.md"] = "docs",
+        ["runtime/host/fxr/10.0.16/hostfxr.dll"] = "fxr-16", ["runtime/shared/Microsoft.NETCore.App/10.0.16/coreclr.dll"] = "clr-16",
+        ["engine/ds-free-api.exe"] = "engine-0.5.1", ["engine-lock.json"] = "lock-0.5.1",
+        ["source/vendor/ds-free-api-v0.5.1-source.tar.gz"] = "engine-source", ["source/vendor/engine-lock.json"] = "source-lock",
+    };
+    string ManifestJson(Dictionary<string, string> content, string release = "1.1.0") => JsonSerializer.Serialize(new
+    {
+        version = release,
+        components = UpdateManifest.Names.ToDictionary(n => n, n => new { files = content.Where(f => UpdateManifest.ComponentOf(f.Key) == n).ToDictionary(f => f.Key, f => Hash(f.Value)) })
+    });
+    var manifest = UpdateManifest.Parse(ManifestJson(files), version);
+    Check(manifest.Components.Select(c => c.Name).SequenceEqual(UpdateManifest.Names) && manifest["runtime"].Files.Count == 2 && manifest["app"].Files.ContainsKey("docs/README.md"),
+        "A valid manifest must list the app, runtime and engine files.");
+    Check(manifest["engine"].Files.ContainsKey("source/vendor/ds-free-api-v0.5.1-source.tar.gz") && manifest["app"].Files.ContainsKey("source/vendor/engine-lock.json"),
+        "The engine's corresponding source travels with the engine; the rest of the source with the app.");
+    bool Rejected(string json) { try { UpdateManifest.Parse(json, version); return false; } catch (InvalidDataException) { return true; } catch (JsonException) { return true; } }
+    Check(Rejected(ManifestJson(files, "1.0.9")), "A manifest of another release must be rejected.");
+    Check(Rejected(ManifestJson(files).Replace("\"engine\":", "\"extras\":")), "Unknown or missing components must be rejected.");
+    Check(Rejected(ManifestJson(files).Replace("\"docs/README.md\"", "\"runtime/README.md\"")), "A file listed under the wrong component must be rejected.");
+    foreach (string unsafePath in new[] { "../escape.txt", "docs/CON.txt", "docs/a:b", "docs/trailing. ", "docs//x" })
+        Check(Rejected(ManifestJson(files).Replace("\"docs/README.md\"", JsonSerializer.Serialize(unsafePath))), "Unsafe manifest paths must be rejected: " + unsafePath);
+    Check(Rejected(ManifestJson(files).Replace(Hash("docs"), Hash("docs").ToUpperInvariant())) && Rejected(ManifestJson(files).Replace(Hash("docs"), "abc")), "Malformed hashes must be rejected.");
+    Check(Rejected(ManifestJson(files.Where(f => !f.Key.Contains("hostfxr")).ToDictionary(f => f.Key, f => f.Value))) &&
+          Rejected(ManifestJson(files.Where(f => f.Key != "DeepSeekDesktop.Updater.exe").ToDictionary(f => f.Key, f => f.Value))),
+        "A manifest without the runtime's host resolver or the updater must be rejected.");
+    Check(Rejected(ManifestJson(new Dictionary<string, string>(files) { ["docs/readme.MD"] = "twice" })), "Case-insensitive duplicate paths must be rejected.");
+
+    // Choose components by comparing the installed files with the manifest.
+    string install = Path.Combine(splitRoot, "install");
+    void Install(string relative, string text) { string path = Path.Combine(install, relative); Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllText(path, text); }
+    foreach (var (relative, text) in files) Install(relative, text);
+    Install("DeepSeekDesktop.exe", "app-1.0.9");
+    var needed = manifest.Needed(install);
+    Check(needed.Select(c => c.Name).SequenceEqual(new[] { "app" }) && manifest.Unchanged(needed) == "运行时与引擎未变化，无需下载；",
+        "An installation with the release's runtime and engine must download only the app.");
+    Install("engine/ds-free-api.exe", "engine-0.5.0");
+    File.Delete(Path.Combine(install, "runtime/shared/Microsoft.NETCore.App/10.0.16/coreclr.dll"));
+    needed = manifest.Needed(install);
+    Check(needed.Select(c => c.Name).SequenceEqual(new[] { "app", "runtime", "engine" }) && manifest.Unchanged(needed) == "",
+        "A changed engine file or a missing runtime file must download that component.");
+
+    // Verified component extraction into one shared staging directory.
+    string Package(string component, Dictionary<string, string> content, params (string Path, string Text)[] extra)
+    {
+        string zip = Path.Combine(splitRoot, Guid.NewGuid().ToString("N") + ".zip");
+        using var archive = System.IO.Compression.ZipFile.Open(zip, System.IO.Compression.ZipArchiveMode.Create);
+        foreach (var (relative, text) in content.Where(f => UpdateManifest.ComponentOf(f.Key) == component).Select(f => (f.Key, f.Value)).Concat(extra))
+            using (var writer = new StreamWriter(archive.CreateEntry("DeepSeekDesktop-1.1.0-win-x64\\" + relative.Replace('/', '\\')).Open())) writer.Write(text);
+        return zip;
+    }
+    bool ExtractRejected(string zip, string component, string destination)
+    {
+        try { UpdatePackage.ExtractComponent(zip, version, manifest[component], destination); return false; }
+        catch (InvalidDataException) { return true; } catch (IOException) { return true; }
+    }
+    string staged = Path.Combine(splitRoot, "session", "staged");
+    foreach (string component in UpdateManifest.Names) UpdatePackage.ExtractComponent(Package(component, files), version, manifest[component], staged);
+    Check(File.ReadAllText(Path.Combine(staged, "runtime", "host", "fxr", "10.0.16", "hostfxr.dll")) == "fxr-16" && File.ReadAllText(Path.Combine(staged, "engine-lock.json")) == "lock-0.5.1" &&
+          Directory.EnumerateFiles(staged, "*", SearchOption.AllDirectories).Count() == files.Count, "Component packages must extract exactly their manifest files into the shared staging directory.");
+    Check(ExtractRejected(Package("app", files), "app", staged), "Extracting a component twice must not overwrite staged files.");
+    Check(ExtractRejected(Package("engine", new Dictionary<string, string>(files) { ["engine/ds-free-api.exe"] = "tampered" }), "engine", Path.Combine(splitRoot, "tampered")) &&
+          !Directory.EnumerateFiles(Path.Combine(splitRoot, "tampered"), "*", SearchOption.AllDirectories).Any(),
+        "A component file whose SHA-256 differs from the manifest must be rejected, leaving no unverified file behind.");
+    // An entry that expands beyond the size its header declares: a stored entry whose declared size is patched down.
+    string oversized = Path.Combine(splitRoot, "oversized.zip");
+    using (var archive = System.IO.Compression.ZipFile.Open(oversized, System.IO.Compression.ZipArchiveMode.Create))
+        foreach (var (relative, text) in files.Where(f => UpdateManifest.ComponentOf(f.Key) == "engine"))
+            using (var writer = new StreamWriter(archive.CreateEntry("DeepSeekDesktop-1.1.0-win-x64/" + relative, System.IO.Compression.CompressionLevel.NoCompression).Open())) writer.Write(text);
+    byte[] zipBytes = File.ReadAllBytes(oversized);
+    for (int i = zipBytes.Length - 4; i >= 0; i--)
+        if (zipBytes[i] == 0x50 && zipBytes[i + 1] == 0x4b && zipBytes[i + 2] == 0x01 && zipBytes[i + 3] == 0x02 && BitConverter.ToUInt32(zipBytes, i + 24) > 1)
+        { BitConverter.GetBytes(BitConverter.ToUInt32(zipBytes, i + 24) - 1).CopyTo(zipBytes, i + 24); break; }
+    File.WriteAllBytes(oversized, zipBytes);
+    Check(ExtractRejected(oversized, "engine", Path.Combine(splitRoot, "oversized")) &&
+          !(Directory.Exists(Path.Combine(splitRoot, "oversized")) && Directory.EnumerateFiles(Path.Combine(splitRoot, "oversized"), "*", SearchOption.AllDirectories).Any()),
+        "An entry that expands beyond its declared size must be rejected without leaving files behind.");
+    Check(ExtractRejected(Package("engine", files, ("engine/extra.dll", "x")), "engine", Path.Combine(splitRoot, "extra")) &&
+          ExtractRejected(Package("engine", files.Where(f => f.Key != "engine-lock.json").ToDictionary(f => f.Key, f => f.Value)), "engine", Path.Combine(splitRoot, "missing")),
+        "A component package with files the manifest does not list, or without listed files, must be rejected.");
+    Check(ExtractRejected(Package("engine", files, ("../escape.txt", "x")), "engine", Path.Combine(splitRoot, "escape")) && !File.Exists(Path.Combine(splitRoot, "escape.txt")),
+        "Unsafe component entries must be rejected without writing outside the staging directory.");
+
+    // A staged runtime replaces the installed one in the same transaction: files of another .NET patch (here a higher
+    // one, which the application host would prefer) are gone before the new version starts, and a rollback restores them.
+    Install("DeepSeekDesktop.exe", "app-1.0.9");
+    Install("runtime/host/fxr/10.0.17/hostfxr.dll", "fxr-17");
+    Install("runtime/shared/Microsoft.NETCore.App/10.0.17/coreclr.dll", "clr-17");
+    Install("my-notes.txt", "keep");
+    string higherFxr = Path.Combine(install, "runtime", "host", "fxr", "10.0.17", "hostfxr.dll");
+    bool staleAtRestart = true;
+    UpdatePackage.InstallAsync(staged, install, Path.Combine(splitRoot, "session", "backup-1"), () =>
+    {
+        staleAtRestart = File.Exists(higherFxr) || Directory.Exists(Path.Combine(install, "runtime", "shared", "Microsoft.NETCore.App", "10.0.17"));
+        return Task.CompletedTask;
+    }, TimeSpan.FromMilliseconds(200)).GetAwaiter().GetResult();
+    Check(!staleAtRestart && !Directory.Exists(Path.Combine(install, "runtime", "host", "fxr", "10.0.17")) &&
+          File.ReadAllText(Path.Combine(install, "runtime", "host", "fxr", "10.0.16", "hostfxr.dll")) == "fxr-16" && File.ReadAllText(Path.Combine(install, "DeepSeekDesktop.exe")) == "app-1.1.0" &&
+          File.ReadAllText(Path.Combine(install, "my-notes.txt")) == "keep" && File.Exists(Path.Combine(install, "engine-lock.json")),
+        "Installing a staged runtime must remove other runtime patches before the new version starts, and nothing outside runtime\\.");
+    Install("runtime/host/fxr/10.0.17/hostfxr.dll", "fxr-17");
+    bool rolledBack = false;
+    try
+    {
+        UpdatePackage.InstallAsync(staged, install, Path.Combine(splitRoot, "session", "backup-2"), () => throw new IOException("fixture: the new version did not start"),
+            TimeSpan.FromMilliseconds(200)).GetAwaiter().GetResult();
+    }
+    catch (IOException) { rolledBack = true; }
+    Check(rolledBack && File.ReadAllText(higherFxr) == "fxr-17", "A failed start must restore the removed runtime files from the backup.");
+    string appOnly = Path.Combine(splitRoot, "session-app", "staged");
+    Directory.CreateDirectory(appOnly); File.WriteAllText(Path.Combine(appOnly, "DeepSeekDesktop.exe"), "app-1.1.1");
+    UpdatePackage.InstallAsync(appOnly, install, Path.Combine(splitRoot, "session-app", "backup"), () => Task.CompletedTask).GetAwaiter().GetResult();
+    Check(File.ReadAllText(higherFxr) == "fxr-17", "An update without a staged runtime must leave the installed runtime alone.");
+
+    // The full package must carry the private runtime.
+    string full = Path.Combine(splitRoot, "DeepSeekDesktop-1.1.0-win-x64.zip");
+    void FullPackage(bool withRuntime)
+    {
+        File.Delete(full);
+        using (var archive = System.IO.Compression.ZipFile.Open(full, System.IO.Compression.ZipArchiveMode.Create))
+            foreach (var (relative, text) in files.Where(f => withRuntime || !f.Key.StartsWith("runtime/")))
+                using (var writer = new StreamWriter(archive.CreateEntry("DeepSeekDesktop-1.1.0-win-x64/" + relative).Open())) writer.Write(text);
+        using var stream = File.OpenRead(full);
+        File.WriteAllText(full + ".sha256", Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant() + "  DeepSeekDesktop-1.1.0-win-x64.zip\n");
+    }
+    FullPackage(false);
+    bool noRuntime = false;
+    try { UpdatePackage.ExtractVerified(full, full + ".sha256", version, Path.Combine(splitRoot, "full-a")); } catch (InvalidDataException) { noRuntime = true; }
+    FullPackage(true);
+    UpdatePackage.ExtractVerified(full, full + ".sha256", version, Path.Combine(splitRoot, "full-b"));
+    Check(noRuntime && File.Exists(Path.Combine(splitRoot, "full-b", "runtime", "host", "fxr", "10.0.16", "hostfxr.dll")), "A full package without the private runtime must be rejected.");
+}
+finally { if (Directory.Exists(splitRoot)) Directory.Delete(splitRoot, true); }
 var migrated = JsonSerializer.Deserialize<Settings>("""{"Port":22217,"ApiKey":"sk-local-previous-0123456789012345","Accounts":[{"Login":"old@example.test","Password":"old-password","DeviceId":"old-device"}]}""")!;
 Check(migrated.Provider == Providers.DeepSeek && migrated.Accounts[0].Provider == Providers.DeepSeek, "Old settings without provider fields must remain DeepSeek settings.");
 migrated.Accounts.Add(new Account { Provider = Providers.Qingyan, RefreshToken = "fixture-qingyan-refresh-0123456789" });

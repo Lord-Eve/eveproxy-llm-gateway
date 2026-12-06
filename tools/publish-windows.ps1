@@ -13,6 +13,8 @@ try {
     $updaterVersion = ([xml](Get-Content 'src/DeepSeekDesktop.Updater/DeepSeekDesktop.Updater.csproj' -Raw)).Project.PropertyGroup.Version
     if ($updaterVersion -ne $version) { throw 'Updater and desktop version do not match.' }
     & (Join-Path $PSScriptRoot 'prepare-engine.ps1')
+    & (Join-Path $PSScriptRoot 'prepare-runtime.ps1')
+    $runtimeSource = Join-Path $repoRoot 'artifacts/runtime'
     $updaterOutput = Join-Path $repoRoot 'artifacts/updater'
     if (Test-Path $updaterOutput) { Remove-Item $updaterOutput -Recurse -Force }
     dotnet publish src/DeepSeekDesktop.Updater/DeepSeekDesktop.Updater.csproj -c Release -r win-x64 -p:SelfContained=true -p:PublishSingleFile=true -p:PublishTrimmed=true -p:TrimMode=full -p:EnableCompressionInSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:InvariantGlobalization=true -p:DebuggerSupport=false -p:EventSourceSupport=false -p:EnableUnsafeBinaryFormatterSerialization=false -p:HttpActivityPropagationSupport=false -p:MetadataUpdaterSupport=false -p:UseSystemResourceKeys=true --disable-build-servers -m:1 -o $updaterOutput
@@ -48,13 +50,16 @@ try {
     if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($outputDir)) -ne [IO.Path]::GetFullPath((Join-Path $repoRoot 'dist'))) { throw 'Package output must stay in this workspace dist directory.' }
     if ((Test-Path $outputDir) -and ((Get-Item -LiteralPath $outputDir).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Package output cannot be a directory link.' }
     if (Test-Path $outputDir) { Remove-Item $outputDir -Recurse -Force }
-    dotnet publish src/DeepSeekDesktop/DeepSeekDesktop.csproj -c Release -r win-x64 -p:SelfContained=true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebuggerSupport=false -p:EnableUnsafeBinaryFormatterSerialization=false -p:MetadataUpdaterSupport=false --disable-build-servers -m:1 -o $outputDir
+    # Framework-dependent single file that only looks for .NET in the private runtime\ folder beside it, so it never
+    # runs on a machine-wide installation; the self-contained updater can therefore replace that runtime.
+    dotnet publish src/DeepSeekDesktop/DeepSeekDesktop.csproj -c Release -r win-x64 -p:SelfContained=false -p:PublishSingleFile=true -p:AppHostDotNetSearch=AppRelative -p:AppHostRelativeDotNet=runtime -p:DebuggerSupport=false -p:EnableUnsafeBinaryFormatterSerialization=false -p:MetadataUpdaterSupport=false --disable-build-servers -m:1 -o $outputDir
     if ($LASTEXITCODE -ne 0) { throw 'Desktop publish failed.' }
     $publishedVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $outputDir 'DeepSeekDesktop.exe'))
     if ($publishedVersion.ProductVersion.Split('+')[0] -ne $version -or $publishedVersion.FileVersion -ne ($version + '.0')) {
         throw 'Published executable and project version do not match.'
     }
     Copy-Item $publishedUpdater $outputDir
+    Copy-Item $runtimeSource (Join-Path $outputDir 'runtime') -Recurse
     New-Item (Join-Path $outputDir 'engine') -ItemType Directory -Force | Out-Null
     Copy-Item engine/ds-free-api.exe (Join-Path $outputDir 'engine/')
     Copy-Item README.md,LICENSE,THIRD-PARTY-NOTICES.md,CHANGELOG.md $outputDir
@@ -94,16 +99,6 @@ try {
         New-Item (Join-Path $sourceDir 'docs/releases') -ItemType Directory -Force | Out-Null
         Copy-Item $releaseNote (Join-Path $sourceDir $releaseNote)
     }
-    $nugetRoot = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $env:USERPROFILE '.nuget/packages' }
-    $noticesDir = Join-Path $outputDir 'runtime-notices'
-    New-Item $noticesDir -ItemType Directory -Force | Out-Null
-    foreach ($runtime in @('microsoft.netcore.app.runtime.win-x64', 'microsoft.windowsdesktop.app.runtime.win-x64', 'microsoft.aspnetcore.app.runtime.win-x64')) {
-        $pack = Get-ChildItem (Join-Path $nugetRoot $runtime) -Directory | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
-        foreach ($noticeFile in @('LICENSE.TXT', 'LICENSE', 'THIRD-PARTY-NOTICES.TXT')) {
-            $noticePath = Join-Path $pack.FullName $noticeFile
-            if (Test-Path $noticePath) { Copy-Item $noticePath (Join-Path $noticesDir ($runtime + '-' + $noticeFile)) }
-        }
-    }
     if (!$SkipValidatedChecks -and (Test-Path 'tests/DeepSeekDesktop.E2E/DeepSeekDesktop.E2E.csproj')) {
         # Drive the assembled package itself through UI Automation; the checks must leave its files untouched.
         $packageFiles = @(Get-ChildItem $outputDir -Recurse -File | ForEach-Object { $_.FullName.Substring($outputDir.Length) + '|' + $_.Length })
@@ -120,6 +115,40 @@ try {
     Compress-Archive -LiteralPath $outputDir -DestinationPath $zipPath -CompressionLevel Optimal
     $hash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
     [IO.File]::WriteAllText($zipPath + '.sha256', $hash + '  ' + [IO.Path]::GetFileName($zipPath) + "`n", [Text.UTF8Encoding]::new($false))
+    # Split update assets: one package per component (app, private runtime, engine) and a manifest with the
+    # SHA-256 of every file, so an in-app update downloads the runtime and the engine only when they change.
+    # Components partition the package exactly as UpdateManifest.ComponentOf does.
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $components = [ordered]@{ app = [ordered]@{}; runtime = [ordered]@{}; engine = [ordered]@{} }
+    foreach ($file in @(Get-ChildItem $outputDir -Recurse -File | Sort-Object FullName)) {
+        $relative = $file.FullName.Substring($outputDir.Length + 1).Replace('\', '/')
+        $component = if ($relative.StartsWith('runtime/', [StringComparison]::OrdinalIgnoreCase)) { 'runtime' }
+            elseif ($relative.StartsWith('engine/', [StringComparison]::OrdinalIgnoreCase) -or $relative -ieq 'engine-lock.json' -or
+                ($relative.StartsWith('source/vendor/', [StringComparison]::OrdinalIgnoreCase) -and $relative.EndsWith('-source.tar.gz', [StringComparison]::OrdinalIgnoreCase))) { 'engine' }
+            else { 'app' }
+        $components[$component][$relative] = (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+    $manifestComponents = [ordered]@{}
+    foreach ($component in $components.Keys) {
+        if ($components[$component].Count -eq 0) { throw "The $component component is empty." }
+        $manifestComponents[$component] = [ordered]@{ files = $components[$component] }
+        $componentZip = $outputDir + '-' + $component + '.zip'
+        if (Test-Path $componentZip) { Remove-Item $componentZip }
+        $archive = [IO.Compression.ZipFile]::Open($componentZip, [IO.Compression.ZipArchiveMode]::Create)
+        try {
+            foreach ($relative in $components[$component].Keys) {
+                [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, (Join-Path $outputDir $relative), ($packageName + '/' + $relative), [IO.Compression.CompressionLevel]::Optimal)
+            }
+        } finally { $archive.Dispose() }
+        Write-Host ('Component: ' + $componentZip + ' (' + ([Math]::Round((Get-Item $componentZip).Length / 1MB, 1)).ToString([Globalization.CultureInfo]::InvariantCulture) + ' MB, ' + $components[$component].Count + ' files)')
+    }
+    $manifestPath = $outputDir + '.manifest.json'
+    [IO.File]::WriteAllText($manifestPath, ([ordered]@{ version = $version; components = $manifestComponents } | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
+    if (!$SkipValidatedChecks -and (Test-Path 'tests/DeepSeekDesktop.UpdateChecks/DeepSeekDesktop.UpdateChecks.csproj')) {
+        # The split assets must parse with the client's own code and rebuild exactly the full package.
+        dotnet run --project tests/DeepSeekDesktop.UpdateChecks -c Release -- --release (Join-Path $repoRoot 'dist') $version
+        if ($LASTEXITCODE -ne 0) { throw 'Split update assets do not match the full package.' }
+    }
     Write-Host ('Package: ' + $zipPath)
 } finally {
     if ($fixturePath -and (Test-Path $fixturePath)) { Remove-Item $fixturePath -Force }
