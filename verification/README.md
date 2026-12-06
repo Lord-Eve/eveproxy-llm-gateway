@@ -11,7 +11,7 @@ python verification/run.py --tla     # 只运行 TLC
 ```
 
 - Lean 固定为 4.36.0（`lean/lean-toolchain`）。PATH 中已有匹配版本的 `lake`（例如安装了 elan）时直接使用；否则在 Linux x64 上下载 `toolchain.json` 固定的发布包到 `verification/.tools/` 并校验 SHA-256。Windows 与 macOS 请先安装 [elan](https://lean-lang.org/install)。
-- TLC 需要 Java 11 及以上，`tla2tools.jar` 1.8.0 同样按 `toolchain.json` 固定版本与校验和下载，也可用环境变量 `TLA2TOOLS` 指向本地副本。
+- TLC 需要 Java 11 及以上，`tla2tools.jar` 固定为稳定版 1.7.4，同样按 `toolchain.json` 的版本与校验和下载，也可用环境变量 `TLA2TOOLS` 指向本地副本。不使用 1.8.0：它是预发布版，上游会在同一标签下重新发布，文件一变校验就会失败。
 - 全部检查只读取仓库文件，不连接任何上游服务、不读取凭据；Lean 构建开启“警告即失败”，源码中不允许出现 `sorry`、`admit` 或 `native_decide`。
 - CI：`Windows build and checks` 与 `Release Windows desktop` 工作流的 `formal` 任务在 Ubuntu 上运行同一命令，发布任务依赖其通过。
 

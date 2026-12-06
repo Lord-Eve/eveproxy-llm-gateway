@@ -8,7 +8,9 @@
 Lean: `lake` from PATH is used when it runs the pinned version (elan reads lean/lean-toolchain);
 otherwise, on Linux x64, the pinned release is downloaded into verification/.tools after checking
 its SHA-256. TLC needs Java 11+ and the pinned tla2tools.jar (downloaded and checked the same way,
-or set TLA2TOOLS to a local copy). Nothing here contacts an upstream service or reads credentials.
+or set TLA2TOOLS to a local copy). The pin is a stable release: upstream republishes its prereleases
+under the same tag, which would change the jar behind the checksum. Nothing here contacts an upstream
+service or reads credentials.
 """
 from __future__ import annotations
 
@@ -183,8 +185,9 @@ def check_tla() -> int:
         expect = re.search(r"EXPECT: (\w+) is violated", first)
         with tempfile.TemporaryDirectory(prefix="tlc-") as work:
             started = time.monotonic()
+            # TLC 1.7 writes trace-explorer specs only when asked (-generateSpecTE), so nothing lands beside the models.
             result = run([java, "-XX:+UseParallelGC", "-cp", str(jar), "tlc2.TLC", "-workers", "auto",
-                          "-noGenerateSpecTE", "-metadir", str(Path(work) / "states"),
+                          "-metadir", str(Path(work) / "states"),
                           "-config", str(config), str(spec)], Path(work))
             elapsed = time.monotonic() - started
         output = result.stdout
