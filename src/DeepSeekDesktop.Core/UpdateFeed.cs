@@ -35,6 +35,7 @@ public sealed class DownloadWatch(TimeSpan stallLimit)
 
 public static class UpdateFeed
 {
+    // The only place the GitHub repository is named; release lookup, download and the releases page derive from it.
     public const string Repository = "Lord-Eve/eveproxy-llm-gateway";
     public const string ReleasesUrl = "https://github.com/" + Repository + "/releases";
 
