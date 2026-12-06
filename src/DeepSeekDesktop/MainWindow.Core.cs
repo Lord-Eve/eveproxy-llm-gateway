@@ -40,14 +40,16 @@ public partial class MainWindow
         pressed.AddValueChanged(CoreOrb, OrbPressedChanged);
         Closed += (_, _) => pressed.RemoveValueChanged(CoreOrb, OrbPressedChanged);
         noticeTimer.Tick += (_, _) => HideNotice();
-        // The silk moves about 1 px a second, so 5 frames a second are plenty and keep its whole-window redraws rare.
+        // The silk moves under 2 px a second, so 5 frames a second are plenty and keep its whole-window redraws rare.
         foreach (var (spot, duration) in new[] { (SilkA, "Dur.SilkA"), (SilkB, "Dur.SilkB") })
             Motion.Register(Drift(spot, Token<Duration>(duration)), spot, frameRate: 5).Play();
     }
 
-    // Prototype fuDrift: translate (0,0)→(36,-22) and rotate 0→4°, eased, alternating forever.
-    private Storyboard Drift(FrameworkElement spot, Duration leg)
+    // Prototype fuDrift: translate (0,0)→(36,-22) and rotate 0→4°, eased, alternating forever. The token is the whole
+    // there-and-back period (§8: 40 s and 56 s), so each leg takes half of it, as with Breathe and Blink.
+    private Storyboard Drift(FrameworkElement spot, Duration period)
     {
+        var leg = new Duration(TimeSpan.FromTicks(period.TimeSpan.Ticks / 2));
         var board = new Storyboard();
         foreach (var (path, to) in new[]
         {

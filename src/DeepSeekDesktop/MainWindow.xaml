@@ -676,6 +676,10 @@
                                           <ContentPresenter VerticalAlignment="Center" />
                                         </Border>
                                         <ControlTemplate.Triggers>
+                                          <!-- Hover and keyboard focus light the header like the other rows and buttons in the panel. -->
+                                          <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter TargetName="HeaderBg" Property="Background" Value="{DynamicResource EpHoverBg}" />
+                                          </Trigger>
                                           <Trigger Property="IsKeyboardFocused" Value="True">
                                             <Setter TargetName="HeaderBg" Property="Background" Value="{DynamicResource EpHoverBg}" />
                                           </Trigger>

@@ -17,6 +17,7 @@ public sealed class StageScaler : Decorator
         new FrameworkPropertyMetadata(double.NaN, FrameworkPropertyMetadataOptions.AffectsMeasure));
 
     private readonly ScaleTransform scale = new(1, 1);
+    private double measuredFactor = 1;
 
     public double DesignHeight { get; set; } = 592;
     public double MinScale { get; set; } = 0.8;
@@ -30,18 +31,21 @@ public sealed class StageScaler : Decorator
         double viewport = !double.IsInfinity(constraint.Height) ? constraint.Height
             : !double.IsNaN(ViewportHeight) && ViewportHeight > 0 ? ViewportHeight
             : DesignHeight;
-        double factor = Factor(viewport);
+        double factor = measuredFactor = Factor(viewport);
         Child.Measure(new Size(double.PositiveInfinity, Math.Max(viewport / factor, DesignHeight)));
         return new Size(Child.DesiredSize.Width * factor, Math.Max(viewport, DesignHeight * factor));
     }
 
+    // Arranging keeps the factor the measure chose: with layout rounding the arranged size is the desired size rounded
+    // to whole pixels (473.6 → 474), and a factor recomputed from it would no longer fit the child's fixed width.
+    // Rounding down can still take a fraction of a pixel, so the child never gets less than it asked for.
     protected override Size ArrangeOverride(Size arrangeSize)
     {
         if (Child == null) return arrangeSize;
-        double factor = Factor(arrangeSize.Height);
+        double factor = measuredFactor;
         if (scale.ScaleX != factor) { scale.ScaleX = factor; scale.ScaleY = factor; }
         if (!ReferenceEquals(Child.RenderTransform, scale)) Child.RenderTransform = scale;
-        Child.Arrange(new Rect(0, 0, arrangeSize.Width / factor, arrangeSize.Height / factor));
+        Child.Arrange(new Rect(0, 0, Math.Max(arrangeSize.Width / factor, Child.DesiredSize.Width), Math.Max(arrangeSize.Height / factor, Math.Min(Child.DesiredSize.Height, DesignHeight))));
         return arrangeSize;
     }
 

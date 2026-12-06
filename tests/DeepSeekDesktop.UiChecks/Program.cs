@@ -295,10 +295,23 @@ internal static class Program
             foreach (var method in new[] { "LoadSettings", "LoadAccounts", "ResetAccount" }) typeof(MainWindow).GetMethod(method, flags)!.Invoke(window, null);
         }
         {
-            // The background silk (§8) drifts from the start, at 10 frames a second, and like every loop waits for a visible window.
+            // The background silk (§8) drifts from the start, at 5 frames a second, and like every loop waits for a visible window.
             var windowMotion = (MotionHost)typeof(MainWindow).GetProperty("Motion", flags)!.GetValue(window)!;
             var silk = windowMotion.Loops.Where(l => l.FrameRate == 5).ToArray();
             Check(silk.Length == 2 && silk.All(l => l.IsWanted && !l.IsRunning) && window.UseLayoutRounding, "Both silk spots must be wanted at 5 fps and wait while the window is hidden; layout must round to whole pixels.");
+            // Each token is the whole there-and-back period, so one leg of the alternating drift takes half of it.
+            var silkLegs = silk.Select(l => ((System.Windows.Media.Animation.Storyboard)typeof(MotionLoop).GetField("storyboard", flags)!.GetValue(l)!).Children[0].Duration.TimeSpan.TotalSeconds).OrderBy(s => s).ToArray();
+            Check(silkLegs.SequenceEqual(new[] { 20.0, 28.0 }), "The silk must take 40 s and 56 s for a full drift there and back.");
+            // The stage keeps the factor it measured with: rounded to whole pixels, its fixed-width child is never clipped.
+            foreach (double viewport in new[] { 300.0, 376.0, 400.3, 473.6, 501.7, 560.0, 591.4 })
+            {
+                var cell = new Border { Width = 380, Height = 592 };
+                var scaler = new StageScaler { Child = cell, ViewportHeight = viewport, UseLayoutRounding = true };
+                scaler.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                scaler.Arrange(new Rect(scaler.DesiredSize));
+                Check(System.Windows.Controls.Primitives.LayoutInformation.GetLayoutClip(cell) == null && scaler.Scale >= scaler.MinScale && scaler.Scale <= 1,
+                    $"A {viewport} px viewport must scale the stage without clipping it.");
+            }
             // The guide expander keeps CardExpander but has its own header: the chevron turns and the body opens with IsExpanded.
             var guide = (Wpf.Ui.Controls.CardExpander)window.FindName("GuideExpander");
             pages.SelectedIndex = 0;
@@ -926,20 +939,27 @@ internal static class Program
         void Render(string name, double width = 1080, double height = 740, double dpi = 96)
         {
             ((Panel)root).Background = window.Background;
-            for (int pass = 0; pass < 2; pass++)
+            // At 150% and 200% the tree itself must see that DPI, so layout rounding and text use the real pixel grid
+            // rather than 96-DPI pixels scaled up afterwards.
+            VisualTreeHelper.SetRootDpi(root, new DpiScale(dpi / 96, dpi / 96));
+            try
             {
-                foreach (var element in Descendants(root).OfType<UIElement>()) element.InvalidateMeasure();
-                root.InvalidateMeasure();
-                root.Measure(new Size(width, height));
-                root.Arrange(new Rect(0, 0, width, height));
-                root.UpdateLayout();
+                for (int pass = 0; pass < 2; pass++)
+                {
+                    foreach (var element in Descendants(root).OfType<UIElement>()) element.InvalidateMeasure();
+                    root.InvalidateMeasure();
+                    root.Measure(new Size(width, height));
+                    root.Arrange(new Rect(0, 0, width, height));
+                    root.UpdateLayout();
+                }
+                var bitmap = new RenderTargetBitmap((int)(width * dpi / 96), (int)(height * dpi / 96), dpi, dpi, PixelFormats.Pbgra32);
+                bitmap.Render(root);
+                var encoder = new PngBitmapEncoder();
+                encoder.Frames.Add(BitmapFrame.Create(bitmap));
+                using var file = File.Create(Path.Combine(directory, name));
+                encoder.Save(file);
             }
-            var bitmap = new RenderTargetBitmap((int)(width * dpi / 96), (int)(height * dpi / 96), dpi, dpi, PixelFormats.Pbgra32);
-            bitmap.Render(root);
-            var encoder = new PngBitmapEncoder();
-            encoder.Frames.Add(BitmapFrame.Create(bitmap));
-            using var file = File.Create(Path.Combine(directory, name));
-            encoder.Save(file);
+            finally { if (dpi != 96) VisualTreeHelper.SetRootDpi(root, new DpiScale(1, 1)); }
         }
         void Pump(Task task)
         {
