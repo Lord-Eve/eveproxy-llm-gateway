@@ -31,9 +31,12 @@ public partial class MainWindow
         spinFastLoop = Motion.Register(Spin(TimeSpan.FromSeconds(6)), CoreRing);
         orbPressTimer.Interval = Token<Duration>("Dur.LongPress").TimeSpan;
         orbPressTimer.Tick += OrbPressElapsed;
-        // Releasing the button, or dragging the pointer off the orb, ends the press before the stop fires.
-        DependencyPropertyDescriptor.FromProperty(ButtonBase.IsPressedProperty, typeof(Button))
-            .AddValueChanged(CoreOrb, (_, _) => { if (!CoreOrb.IsPressed) EndOrbPress(); });
+        // The press follows IsPressed, which the mouse, touch and a held Space all set: pressing starts the long press,
+        // and letting go or dragging the pointer off the orb ends it before the stop fires. The descriptor keeps its
+        // listeners in a static table, so the window removes its own when it closes.
+        var pressed = DependencyPropertyDescriptor.FromProperty(ButtonBase.IsPressedProperty, typeof(Button));
+        pressed.AddValueChanged(CoreOrb, OrbPressedChanged);
+        Closed += (_, _) => pressed.RemoveValueChanged(CoreOrb, OrbPressedChanged);
         noticeTimer.Tick += (_, _) => HideNotice();
     }
 
@@ -113,8 +116,21 @@ public partial class MainWindow
         shake.BeginAnimation(TranslateTransform.XProperty, frames);
     }
 
-    private void CoreOrb_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    // The mouse button goes down just before the button reports IsPressed; both start the same press once.
+    private void CoreOrb_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e) => BeginOrbPress();
+
+    private void OrbPressedChanged(object? sender, EventArgs e)
     {
+        if (CoreOrb.IsPressed) { BeginOrbPress(); return; }
+        EndOrbPress();
+        // The release that ends a completed long press raises Click right after this; once that is handled the flag
+        // must not swallow a later click (Enter clicks without ever pressing).
+        if (orbPressFired) Dispatcher.BeginInvoke(() => orbPressFired = false, DispatcherPriority.Input);
+    }
+
+    private void BeginOrbPress()
+    {
+        if (orbPressTimer.IsEnabled) return;
         orbPressFired = false;
         if (ServiceState != ServiceVisual.Running || !StopButton.IsEnabled) return;
         double length = CorePressRing.StrokeDashArray[0];
@@ -143,11 +159,12 @@ public partial class MainWindow
     // so a stray click never stops the service.
     private void CoreOrb_Click(object sender, RoutedEventArgs e)
     {
-        // The mouse release that ends a completed long press is not a click; a later keyboard press is.
+        // The release (mouse, touch or Space) that ends a completed long press is not a click, even if the stop has
+        // already finished by then.
         if (orbPressFired)
         {
             orbPressFired = false;
-            if (InputManager.Current.MostRecentInputDevice is MouseDevice) return;
+            return;
         }
         switch (ServiceState)
         {
@@ -168,11 +185,16 @@ public partial class MainWindow
         TotalCount.Text = total.ToString("N0", CultureInfo.InvariantCulture);
         SuccessCount.Text = success.ToString("N0", CultureInfo.InvariantCulture);
         FailedCount.Text = failed.ToString("N0", CultureInfo.InvariantCulture);
+        // The 2-second poll repeats unchanged counts while idle; restarting the bars then would only wake the frame timer.
         var bars = CountBars.Of(total, success, failed);
+        if (bars == shownBars) return;
+        shownBars = bars;
         SetBar(TotalBar, bars.Total);
         SetBar(SuccessBar, bars.Success);
         SetBar(FailedBar, bars.Failed);
     }
+
+    private (double Total, double Success, double Failed)? shownBars;
 
     private void SetBar(FrameworkElement bar, double value)
     {
@@ -183,8 +205,9 @@ public partial class MainWindow
             scale.ScaleX = value;
             return;
         }
-        scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(value, TimeSpan.FromMilliseconds(600)) { EasingFunction = Token<IEasingFunction>("EaseFn.Standard") },
-            HandoffBehavior.SnapshotAndReplace);
+        var grow = new DoubleAnimation(value, TimeSpan.FromMilliseconds(600)) { EasingFunction = Token<IEasingFunction>("EaseFn.Standard") };
+        Timeline.SetDesiredFrameRate(grow, MotionHost.FrameRate);
+        scale.BeginAnimation(ScaleTransform.ScaleXProperty, grow, HandoffBehavior.SnapshotAndReplace);
     }
 
     // Short notices rise in above the status bar and leave on their own; longer ones stay a little longer.

@@ -299,6 +299,21 @@ internal static class Program
                 && Bar("TotalBar") == 1 && Math.Abs(Bar("SuccessBar") - 1261.0 / 1284) < 1e-9 && Math.Abs(Bar("FailedBar") - 0.02) < 1e-9, "Counters must group digits and size their bars by share.");
             showCounts.Invoke(window, new object[] { 0L, 0L, 0L });
             Check(Bar("TotalBar") == 0 && Bar("SuccessBar") == 0 && Bar("FailedBar") == 0, "Without requests the bars must be empty.");
+            // The idle poll repeats the same counts every 2 seconds; the bars must be left alone rather than animated again.
+            ((ScaleTransform)((FrameworkElement)window.FindName("SuccessBar")).RenderTransform).ScaleX = 0.5;
+            showCounts.Invoke(window, new object[] { 0L, 0L, 0L });
+            Check(Bar("SuccessBar") == 0.5 && ((TextBlock)window.FindName("TotalCount")).Text == "0", "Unchanged counts must not touch the bars.");
+            showCounts.Invoke(window, new object[] { 2L, 2L, 0L });
+            Check(Bar("SuccessBar") == 1, "Changed counts must update the bars.");
+            showCounts.Invoke(window, new object[] { 0L, 0L, 0L });
+
+            // TrackedText lays out whole characters and lays them out again when the monitor's scale changes.
+            var tracked = new TrackedText { Text = "\U0001F600A", FontSize = 12 };
+            var layout = typeof(TrackedText).GetMethod("Layout", flags)!;
+            Check(((System.Collections.IEnumerable)layout.Invoke(tracked, new object[] { Brushes.Black })!).Cast<object>().Count() == 2, "Letter spacing must never split a surrogate pair.");
+            tracked.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            typeof(TrackedText).GetMethod("OnDpiChanged", flags)!.Invoke(tracked, new object[] { new DpiScale(1, 1), new DpiScale(1.5, 1.5) });
+            Check(!tracked.IsMeasureValid, "A DPI change must measure tracked text again.");
 
             // A failed automatic start turns the orb rose; the status bar carries the reason in the error colour.
             typeof(MainWindow).GetField("startFailure", flags)!.SetValue(window, "fixture failure");
@@ -631,12 +646,20 @@ internal static class Program
                 Check(ring.Visibility == Visibility.Visible, "Pressing the running orb must show the stop progress ring.");
                 elapsed.Invoke(window, new object?[] { null, EventArgs.Empty });
                 Check(ring.Visibility == Visibility.Collapsed && ServiceStateOf() == ServiceVisual.Running, "Letting go before the long press completes must keep the service running.");
+                // Space held on the focused orb, or a touch, presses without a mouse button: the same long press applies.
+                setPressed.Invoke(orb, new object[] { true });
+                Check(ring.Visibility == Visibility.Visible, "Holding Space or a touch on the running orb must start the long press too.");
+                setPressed.Invoke(orb, new object[] { false });
+                Check(ring.Visibility == Visibility.Collapsed && ServiceStateOf() == ServiceVisual.Running, "Releasing Space early must cancel the long press.");
                 press.Invoke(window, new object[] { orb, Down() });
                 setPressed.Invoke(orb, new object[] { true });
                 elapsed.Invoke(window, new object?[] { null, EventArgs.Empty });
-                setPressed.Invoke(orb, new object[] { false });
                 Check(ring.Visibility == Visibility.Collapsed, "The progress ring must go once the long press fires.");
                 PumpUntil(() => ServiceStateOf() == ServiceVisual.Stopped, "the long press to stop the service");
+                // The release that ends the long press raises Click; held past the stop, it must not start the service again.
+                setPressed.Invoke(orb, new object[] { false });
+                typeof(MainWindow).GetMethod("CoreOrb_Click", flags)!.Invoke(window, new object[] { orb, new RoutedEventArgs() });
+                Check(ServiceStateOf() == ServiceVisual.Stopped, "Releasing a completed long press must not restart the service.");
                 Check(((TrackedText)window.FindName("CoreStateLabel")).Text == "CORE · OFFLINE" && ((UIElement)window.FindName("OrbOff")).Opacity == 1 && motion.Loops.All(l => !l.IsWanted),
                     "A stopped service must grey the orb and stop every loop.");
             }
