@@ -20,13 +20,16 @@ public partial class MainWindow
     // Stage coordinates (380 × 592 design space) of the line: it leaves the row at x 14, climbs to y 178, turns
     // right at y 164 and meets the orb's lower-left edge at (69, 146).
     private const double LineX = 14, LineTop = 178, RowLeft = 28;
-    private const int PulsePool = 6;
+    // A poll sends at most six dots, the last of which lands about 2.5 s later, after the next poll: the pool holds two
+    // batches and hands its dots out in turn, so a new batch never takes a dot that is still climbing.
+    private const int PulseBatch = 6, PulsePool = 2 * PulseBatch;
 
     private MotionLoop? scopeLoop, liveDotLoop;
     private bool liveLoopsPending;
     private double lineRowY = double.NaN;
     private bool lineDashed;
     private readonly List<(Grid Dot, TranslateTransform Lift)> pulseDots = new();
+    private int nextPulse;
 
     private ProviderChannelItem? dragItem;
     private Point dragStart;
@@ -38,6 +41,15 @@ public partial class MainWindow
     {
         RequestPulsed += LaunchPulses;
         ProviderBox.LayoutUpdated += (_, _) => UpdateChannelLine();
+        // ListBox selections bubble up through the pages too; only the page's own change matters here.
+        Pages.SelectionChanged += (_, e) => { if (e.OriginalSource == Pages) HoldStageLoops(); };
+        // Esc cancels a drag wherever the keyboard focus is (dragging by the handle does not move it).
+        PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Escape || dragItem == null) return;
+            e.Handled = true;
+            EndChannelDrag(commit: false);
+        };
         for (int i = 0; i < PulsePool; i++)
         {
             var lift = new TranslateTransform();
@@ -101,6 +113,7 @@ public partial class MainWindow
         Storyboard.SetTarget(scroll, line);
         Storyboard.SetTargetProperty(scroll, new PropertyPath("(UIElement.RenderTransform).(TranslateTransform.X)"));
         scopeLoop = Motion.Register(new Storyboard { Children = { scroll } }, line);
+        scopeLoop.Hold(!StageShown);
         scopeLoop.Play();
 
         var blink = new DoubleAnimation(1, 0.35, TimeSpan.FromTicks(Token<Duration>("Dur.Blink").TimeSpan.Ticks / 2))
@@ -112,7 +125,18 @@ public partial class MainWindow
         Storyboard.SetTarget(blink, dot);
         Storyboard.SetTargetProperty(blink, new PropertyPath(OpacityProperty));
         liveDotLoop = Motion.Register(new Storyboard { Children = { blink } }, dot);
+        liveDotLoop.Hold(!StageShown);
         liveDotLoop.Play();
+    }
+
+    // The core card and the channel list sit on the first page; while another page is shown their loops rest, as they
+    // do in the tray.
+    private bool StageShown => Pages.SelectedIndex == 0;
+
+    private void HoldStageLoops()
+    {
+        foreach (var loop in new[] { breatheLoop, breatheFastLoop, spinLoop, spinFastLoop, scopeLoop, liveDotLoop })
+            loop?.Hold(!StageShown);
     }
 
     private static T? Descendant<T>(DependencyObject root) where T : DependencyObject
@@ -157,24 +181,30 @@ public partial class MainWindow
     }
 
     // Each poll with new requests sends up to six dots up the line, spread over 1.7 s; failures go last, in rose.
+    // A failure that ended a poll after its request arrives with Requests == Failures (RequestPulseTracker).
     private void LaunchPulses(int requests, int failures)
     {
-        if (ServiceState != ServiceVisual.Running || ChannelLine.Visibility != Visibility.Visible || double.IsNaN(lineRowY) || !Motion.IsActive) return;
-        int count = Math.Min(requests, pulseDots.Count), failed = Math.Min(failures, count);
+        if (ServiceState != ServiceVisual.Running || ChannelLine.Visibility != Visibility.Visible || double.IsNaN(lineRowY) || !Motion.IsActive || !StageShown) return;
+        int count = Math.Min(Math.Max(requests, failures), PulseBatch), failed = Math.Min(failures, count);
         var rise = Token<Duration>("Dur.Pulse.Rise");
         double batch = Token<Duration>("Dur.Pulse.Batch").TimeSpan.TotalSeconds;
         for (int k = 0; k < count; k++)
         {
-            var (dot, lift) = pulseDots[k];
+            var (dot, lift) = pulseDots[nextPulse];
+            nextPulse = (nextPulse + 1) % pulseDots.Count;
             string brush = k >= count - failed ? "EpPulseFail" : "EpPulse";
             foreach (var shape in dot.Children.OfType<Shape>()) shape.SetResourceReference(Shape.FillProperty, brush);
             var begin = TimeSpan.FromSeconds(k * batch / count);
-            lift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(lineRowY - 7, LineTop - 7, rise) { BeginTime = begin, FillBehavior = FillBehavior.Stop });
+            var climb = new DoubleAnimation(lineRowY - 7, LineTop - 7, rise) { BeginTime = begin, FillBehavior = FillBehavior.Stop };
             var fade = new DoubleAnimationUsingKeyFrames { BeginTime = begin, Duration = rise, FillBehavior = FillBehavior.Stop };
             fade.KeyFrames.Add(new LinearDoubleKeyFrame(0, KeyTime.FromPercent(0)));
             fade.KeyFrames.Add(new LinearDoubleKeyFrame(1, KeyTime.FromPercent(0.15)));
             fade.KeyFrames.Add(new LinearDoubleKeyFrame(1, KeyTime.FromPercent(0.85)));
             fade.KeyFrames.Add(new LinearDoubleKeyFrame(0, KeyTime.FromPercent(1)));
+            // Like the loops, the dots run at the motion frame rate rather than the display's.
+            Timeline.SetDesiredFrameRate(climb, MotionHost.FrameRate);
+            Timeline.SetDesiredFrameRate(fade, MotionHost.FrameRate);
+            lift.BeginAnimation(TranslateTransform.YProperty, climb);
             dot.BeginAnimation(OpacityProperty, fade);
         }
     }
@@ -230,7 +260,6 @@ public partial class MainWindow
         if (dragItem == null) return;
         e.Handled = true;
         EndChannelDrag(commit: dragging);
-        ProviderBox.ReleaseMouseCapture();
     }
 
     private void ProviderBox_LostMouseCapture(object sender, MouseEventArgs e)
@@ -289,14 +318,19 @@ public partial class MainWindow
         dragRows.Clear();
         dragItem = null;
         dragging = false;
+        // Every end (drop, Esc, a state change, a press that never moved) gives the pointer back; LostMouseCapture then
+        // finds no drag.
+        if (ProviderBox.IsMouseCaptured) ProviderBox.ReleaseMouseCapture();
         if (moved && item != null) ReorderChannel(item.Provider, to);
     }
 
-    // Alt+↑ / Alt+↓ on a focused row moves it one place; focus stays on the moved row.
+    // Alt+↑ / Alt+↓ on a focused row moves it one place; focus stays on the moved row. Not during a mouse drag: saving
+    // would rebuild the rows the drag is moving.
     private void ProviderBox_PreviewKeyDown(object sender, KeyEventArgs e)
     {
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
-        if ((Keyboard.Modifiers & ModifierKeys.Alt) == 0 || key is not (Key.Up or Key.Down)) return;
+        if (!ProviderBox.IsEnabled || (Keyboard.Modifiers & ModifierKeys.Alt) == 0 || key is not (Key.Up or Key.Down)) return;
+        if (dragItem != null) { e.Handled = true; return; }
         if (Keyboard.FocusedElement is not DependencyObject focused || ItemsControl.ContainerFromElement(ProviderBox, focused) is not ListBoxItem { DataContext: ProviderChannelItem item })
             return;
         e.Handled = true;

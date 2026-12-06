@@ -364,6 +364,17 @@ internal static class Program
                     && providerList.SelectedIndex == 4 && ((TrackedText)window.FindName("ChannelTag")).Text == "CHANNEL 05 /06",
                     "Dropping must save the order, renumber the rows, keep each chip's colour with its channel and keep the active channel.");
                 Check(containers.All(c => !(c.RenderTransform is TranslateTransform { Y: not 0 })), "Dropping must clear the drag offsets.");
+                // Esc cancels a drag wherever the focus is: the rows go back and nothing is saved.
+                var beforeEsc = ((Settings)settingsField.GetValue(window)!).ProviderOrder.ToArray();
+                Layout();
+                var rebuilt = Enumerable.Range(0, 6).Select(i => (FrameworkElement)providerList.ItemContainerGenerator.ContainerFromIndex(i)).ToArray();
+                typeof(MainWindow).GetMethod("StartChannelDrag", flags)!.Invoke(window, new object[] { providerList.Items.Cast<ProviderChannelItem>().First() });
+                typeof(MainWindow).GetMethod("DragChannelBy", flags)!.Invoke(window, new object[] { pitch * 2 });
+                bool dragHeld = typeof(MainWindow).GetField("dragItem", flags)!.GetValue(window) != null;
+                using (var keySource = new System.Windows.Interop.HwndSource(new System.Windows.Interop.HwndSourceParameters("UiChecks keys")))
+                    window.RaiseEvent(new System.Windows.Input.KeyEventArgs(System.Windows.Input.Keyboard.PrimaryDevice, keySource, 0, System.Windows.Input.Key.Escape) { RoutedEvent = UIElement.PreviewKeyDownEvent });
+                Check(dragHeld && typeof(MainWindow).GetField("dragItem", flags)!.GetValue(window) == null && ((Settings)settingsField.GetValue(window)!).ProviderOrder.SequenceEqual(beforeEsc)
+                    && rebuilt.All(c => c != null && !(c.RenderTransform is TranslateTransform { Y: not 0 }) && c.Opacity == 1), "Esc must cancel a drag without saving.");
                 // Alt+↑ moves the focused row one place up.
                 typeof(MainWindow).GetMethod("MoveChannelBy", flags)!.Invoke(window, new object[] { moved[4], -1 });
                 Check(((Settings)settingsField.GetValue(window)!).ProviderOrder.SequenceEqual(new[] { Providers.DeepSeek, Providers.Grok, Providers.CodeBuddy, Providers.Qingyan, Providers.WorkBuddy, Providers.DeepAi }),
@@ -381,7 +392,8 @@ internal static class Program
             var cardTexts = Descendants(accountList).OfType<TextBlock>().Where(Shown).Select(t => t.Text).ToArray();
             Check(cardTexts.Any(t => t.StartsWith("token ••••", StringComparison.Ordinal) && t.Length == "token ••••".Length + 4) && cardTexts.Contains("refresh_token 已加密保存 · 已启用")
                 && !cardTexts.Contains("清言 fixture") && !cardTexts.Any(t => t.Contains("fixture-only", StringComparison.Ordinal))
-                && Descendants(accountList).OfType<DockPanel>().Any(d => d.ToolTip as string == "清言 fixture"), "Account cards must show a masked identity and keep the name for the tooltip.");
+                && Descendants(accountList).OfType<DockPanel>().Any(d => d.ToolTip as string == "清言 fixture" && d.Background == Brushes.Transparent),
+                "Account cards must show a masked identity and keep the name for the tooltip, over the whole card.");
             Check(AccountDisplay.MaskedIdentity(new Account { Login = "e2e.user@example.test" }) == "e2•••@example.test"
                 && AccountDisplay.CardSubtitle(new Account { Login = "e2e.user@example.test", Enabled = false }) == "独立 device_id · 已停用", "DeepSeek cards must mask the login and name the device_id credential.");
             var secretAccounts = new[]
@@ -734,10 +746,26 @@ internal static class Program
                 Check(dots.All(d => !d.HasAnimatedProperties), "Request dots must not run while the window is hidden.");
                 simulate.Invoke(motion, new object[] { true, false, true });
                 typeof(MainWindow).GetMethod("RequestPulse", flags)!.Invoke(window, new object[] { 9, 1 });
-                Check(dots.Length == 6 && dots.All(d => d.HasAnimatedProperties)
-                    && ((SolidColorBrush)((System.Windows.Shapes.Shape)dots[5].Children[1]).Fill).Color == ((SolidColorBrush)Application.Current.Resources["EpPulseFail"]!).Color
-                    && ((SolidColorBrush)((System.Windows.Shapes.Shape)dots[0].Children[1]).Fill).Color == ((SolidColorBrush)Application.Current.Resources["EpPulse"]!).Color,
+                Color DotColor(int i) => ((SolidColorBrush)((System.Windows.Shapes.Shape)dots[i].Children[1]).Fill).Color;
+                var failColor = ((SolidColorBrush)Application.Current.Resources["EpPulseFail"]!).Color;
+                var pulseColor = ((SolidColorBrush)Application.Current.Resources["EpPulse"]!).Color;
+                Check(dots.Count(d => d.HasAnimatedProperties) == 6 && dots.Take(6).All(d => d.HasAnimatedProperties) && DotColor(5) == failColor && DotColor(0) == pulseColor,
                     "A poll with requests must send at most six dots, the failed one last in rose.");
+                // The next poll comes while the last dots still climb: it takes fresh dots and leaves those alone.
+                typeof(MainWindow).GetMethod("RequestPulse", flags)!.Invoke(window, new object[] { 2, 1 });
+                Check(dots.Length == 12 && dots.Count(d => d.HasAnimatedProperties) == 8 && DotColor(5) == failColor && DotColor(6) == pulseColor && DotColor(7) == failColor,
+                    "A following poll must not cut short the dots still climbing.");
+                // A failure that ends a poll after its request still sends its rose dot.
+                typeof(MainWindow).GetMethod("RequestPulse", flags)!.Invoke(window, new object[] { 0, 1 });
+                Check(dots[8].HasAnimatedProperties && DotColor(8) == failColor, "A late failure must still send a rose dot.");
+                foreach (var dot in dots) { dot.BeginAnimation(UIElement.OpacityProperty, null); ((TranslateTransform)dot.RenderTransform).BeginAnimation(TranslateTransform.YProperty, null); }
+                // On another page the core card and the list are not shown: their loops and the dots rest until the page returns.
+                pages.SelectedIndex = 1;
+                typeof(MainWindow).GetMethod("RequestPulse", flags)!.Invoke(window, new object[] { 3, 0 });
+                Check(motion.Loops.Where(l => l.IsWanted).All(l => l.IsHeld && !l.IsRunning) && dots.All(d => !d.HasAnimatedProperties),
+                    "Loops and request dots on the first page must rest while another page is shown.");
+                pages.SelectedIndex = 0;
+                Check(motion.Loops.Where(l => l.IsWanted).All(l => !l.IsHeld && l.IsRunning), "Returning to the first page must resume its loops.");
                 simulate.Invoke(motion, new object[] { false, false, SystemParameters.ClientAreaAnimation });
                 foreach (var dot in dots) { dot.BeginAnimation(UIElement.OpacityProperty, null); ((TranslateTransform)dot.RenderTransform).BeginAnimation(TranslateTransform.YProperty, null); }
                 Check(System.Windows.Automation.AutomationProperties.GetName(orb).Contains("长按"), "The running orb must announce the long press.");

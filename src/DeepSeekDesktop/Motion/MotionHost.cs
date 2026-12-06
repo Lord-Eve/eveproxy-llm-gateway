@@ -98,7 +98,7 @@ public sealed class MotionLoop
     private readonly MotionHost host;
     private readonly Storyboard storyboard;
     private readonly FrameworkElement scope;
-    private bool wanted, begun, paused;
+    private bool wanted, held, begun, paused;
 
     internal MotionLoop(MotionHost host, Storyboard storyboard, FrameworkElement scope)
     {
@@ -108,12 +108,21 @@ public sealed class MotionLoop
     }
 
     public bool IsWanted => wanted;
+    public bool IsHeld => held;
     public bool IsRunning => begun && !paused;
     public bool IsPaused => begun && paused;
 
     public void Play() { wanted = true; Sync(); }
 
     public void Stop() { wanted = false; Sync(); }
+
+    // Held while its elements sit on a page that is not shown: a wanted loop then rests as if the window were hidden.
+    public void Hold(bool value)
+    {
+        if (held == value) return;
+        held = value;
+        Sync();
+    }
 
     internal void Sync()
     {
@@ -124,7 +133,7 @@ public sealed class MotionLoop
             begun = paused = false;
             return;
         }
-        if (!host.IsActive)
+        if (!host.IsActive || held)
         {
             if (begun && !paused) { storyboard.Pause(scope); paused = true; }
             return;

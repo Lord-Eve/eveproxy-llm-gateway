@@ -414,7 +414,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             appliedVisual = visual;
             VisualStateManager.GoToElementState(ShellRoot, "Service" + visual, IsVisible);
             ApplyCoreVisual(visual, Motion.IsActive);
-            if (dragging) EndChannelDrag(commit: false);
+            // Also a handle that is pressed but not yet moved far enough to start dragging: it holds the pointer.
+            if (dragItem != null) EndChannelDrag(commit: false);
             RefreshProviderChannelItems();
         }
         ApplyChannelVisual();
