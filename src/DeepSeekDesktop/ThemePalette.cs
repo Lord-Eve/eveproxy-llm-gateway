@@ -66,6 +66,14 @@ internal static class ThemePalette
         ("EpSecondaryBtnBorder", 0xFF93C5FD, 0x5293C5FD),
         ("EpSecondaryBtnText", 0xFF1D4ED8, 0xFF93C5FD),
         ("EpNavActiveBar", 0xFF3B82F6, 0xFF93C5FD),
+        ("EpNavActiveBg", 0xFFDBEAFE, 0x2493C5FD),
+        ("EpNavActiveText", 0xFF1D4ED8, 0xFFEEF6FF),
+        ("EpNavText", 0xFF33467A, 0xFFA9B9D9),
+        ("EpSoftBtnBg", 0xA6FFFFFF, 0x0AFFFFFF),
+        ("EpSoftBtnBorder", 0xFFBFDBFE, 0x2E93C5FD),
+        ("EpEndpointBg", 0xCCFFFFFF, 0x990A1022),
+        ("EpEndpointBorder", 0xFFBFDBFE, 0x2493C5FD),
+        ("EpEndpointBtnBg", 0xFFDBEAFE, 0x1A93C5FD),
 
         // Channel rows, switches and the live scope.
         ("EpRowBg", 0x99FFFFFF, 0x08FFFFFF),
@@ -130,6 +138,20 @@ internal static class ThemePalette
     };
 
     public static Color ChannelColor(string provider) => Argb(ChannelColors.TryGetValue(provider, out var value) ? value : 0xFF93C5FD);
+
+    private static readonly Dictionary<string, SolidColorBrush> ChipBrushes = new(StringComparer.Ordinal);
+
+    // The chip colours are the same in both themes, so one frozen brush per channel serves every row.
+    public static SolidColorBrush ChipBrush(string provider)
+    {
+        if (!ChipBrushes.TryGetValue(provider, out var brush))
+        {
+            brush = new SolidColorBrush(ChannelColor(provider));
+            brush.Freeze();
+            ChipBrushes[provider] = brush;
+        }
+        return brush;
+    }
 
     public static void Apply(bool dark)
     {

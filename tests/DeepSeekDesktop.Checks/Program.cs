@@ -401,6 +401,14 @@ Check(pulses.Observe(2, 0) == (0, 0) && pulses.Observe(4, 1) == (2, 1), "Counter
 pulses.Reset();
 Check(pulses.Observe(1, 0) == (1, 0), "A new service session must count from zero.");
 
+// Moving a channel (drag and Alt+↑/↓): the others keep their order, positions clamp, unknown channels change nothing.
+string[] baseOrder = [.. Providers.DefaultOrder];
+Check(Providers.Move(baseOrder, Providers.Qingyan, 4).SequenceEqual(new[] { Providers.DeepSeek, Providers.Grok, Providers.CodeBuddy, Providers.WorkBuddy, Providers.Qingyan, Providers.DeepAi }), "Moving down must shift the passed channels up.");
+Check(Providers.Move(baseOrder, Providers.DeepAi, 0).SequenceEqual(new[] { Providers.DeepAi, Providers.DeepSeek, Providers.Qingyan, Providers.Grok, Providers.CodeBuddy, Providers.WorkBuddy }), "Moving to the top must shift the others down.");
+Check(Providers.Move(baseOrder, Providers.Grok, 99).Last() == Providers.Grok && Providers.Move(baseOrder, Providers.Grok, -3).First() == Providers.Grok, "Positions outside the list must clamp to its ends.");
+Check(Providers.Move(baseOrder, "openai", 0).SequenceEqual(baseOrder), "An unknown channel must leave the order as it is.");
+Check(Providers.Move(["grok"], Providers.Grok, 0).SequenceEqual(new[] { Providers.Grok, Providers.DeepSeek, Providers.Qingyan, Providers.CodeBuddy, Providers.WorkBuddy, Providers.DeepAi }), "An invalid saved order must fall back to the default order before the move.");
+
 // Core card looks (§5.2): one lit, breathing, spinning state; the others still.
 var looks = Enum.GetValues<ServiceVisual>().ToDictionary(v => v, CoreLook.Of);
 Check(looks[ServiceVisual.Stopped] is { Off: 1, Fault: 0, Halo: 0, Ring: 0.4, Label: "CORE · OFFLINE", Breathe: false, Spin: false, Shake: false }, "Stopped must show the grey, still orb.");

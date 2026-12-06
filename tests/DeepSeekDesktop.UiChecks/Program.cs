@@ -320,11 +320,101 @@ internal static class Program
             typeof(MainWindow).GetMethod("UpdateState", flags)!.Invoke(window, null);
             Check(((TrackedText)window.FindName("CoreStateLabel")).Text == "CORE · FAULT" && ((UIElement)window.FindName("OrbFault")).Opacity == 1 && ((UIElement)window.FindName("OrbOff")).Opacity == 0
                 && ((SolidColorBrush)((TextBlock)window.FindName("ServiceDetail")).Foreground).Color == ((SolidColorBrush)Application.Current.Resources["EpErrText"]!).Color
-                && System.Windows.Automation.AutomationProperties.GetName((Button)window.FindName("CoreOrb")).Contains("启动"), "A failed start must show the fault orb and offer a restart.");
+                && System.Windows.Automation.AutomationProperties.GetName((Button)window.FindName("CoreOrb")).Contains("启动") && ((TextBlock)window.FindName("StartCaption")).Text == "重新启动"
+                && providerList.Items.Cast<ProviderChannelItem>().Single(i => i.IsActive) is { IsFault: true, Subtitle: "启动未成功 · 原因见状态栏" }, "A failed start must show the fault orb, mark the active row and offer a restart.");
             typeof(MainWindow).GetField("startFailure", flags)!.SetValue(window, null);
             typeof(MainWindow).GetMethod("UpdateState", flags)!.Invoke(window, null);
             Check(((TrackedText)window.FindName("CoreStateLabel")).Text == "CORE · OFFLINE" && ((UIElement)window.FindName("OrbFault")).Opacity == 0 && ((UIElement)window.FindName("OrbOff")).Opacity == 1, "Clearing the failure must return the orb to its stopped look.");
             Check(((TextBlock)window.FindName("StatusEndpoint")).Text == $"127.0.0.1:{fixture.Port}", "The status bar must show the local address with its port.");
+        }
+        {
+            // Channel rows (§5.3): numbered by position, chip colour by channel, dashed without accounts, state on the active row.
+            pages.SelectedIndex = 0;
+            void Layout() { root.Measure(new Size(1080, 740)); root.Arrange(new Rect(0, 0, 1080, 740)); root.UpdateLayout(); }
+            Layout();
+            var settingsField = typeof(MainWindow).GetField("settings", flags)!;
+            var rows = providerList.Items.Cast<ProviderChannelItem>().ToArray();
+            Check(rows.Select(r => r.Number).SequenceEqual(new[] { "01", "02", "03", "04", "05", "06" }) && rows[1].IsActive && rows[1].Subtitle == "已选中 · 启动后使用此通道"
+                && rows[0].HasAccounts && rows[0].Subtitle == "邮箱 / 手机号 + 密码" && !rows[2].HasAccounts && rows[2].Subtitle == "xAI 官方页 PKCE 登录 · 尚无账号",
+                "Rows must number by position, mark channels without accounts and describe the active one.");
+            Check(((TrackedText)window.FindName("ChannelTag")).Text == "CHANNEL 02 /06" && ((TextBlock)window.FindName("ChannelListHint")).Text == "单击选择 · 拖动排序"
+                && ((TextBlock)window.FindName("ChannelBadgeText")).Text == "当前服务通道", "The detail tag must give the active row's place and the list must offer selecting and sorting.");
+            var qingyanChip = rows[1].ChipBrush;
+
+            // Dragging by the handle: the row follows the pointer, the rows it passes make room, and the drop saves the order.
+            using var orderScope = new TempDataScope();
+            typeof(MainWindow).GetField("initialized", flags)!.SetValue(window, true);
+            try
+            {
+                var containers = Enumerable.Range(0, 6).Select(i => (FrameworkElement)providerList.ItemContainerGenerator.ContainerFromIndex(i)).ToArray();
+                double pitch = containers[0].ActualHeight + containers[0].Margin.Bottom;
+                Check(pitch == 54, "Channel rows must be 48 high and 6 apart.");
+                typeof(MainWindow).GetMethod("StartChannelDrag", flags)!.Invoke(window, new object[] { rows[1] });
+                typeof(MainWindow).GetMethod("DragChannelBy", flags)!.Invoke(window, new object[] { pitch * 3 });
+                double ShiftOf(int i) => ((TranslateTransform)containers[i].RenderTransform).Y;
+                Check(ShiftOf(1) == pitch * 3 && containers[1].Opacity == 0.45 && ShiftOf(2) == -pitch && ShiftOf(4) == -pitch && ShiftOf(5) == 0 && ShiftOf(0) == 0,
+                    "Dragging must carry the row with the pointer and slide only the rows it passes.");
+                typeof(MainWindow).GetMethod("EndChannelDrag", flags)!.Invoke(window, new object[] { true });
+                var storage = typeof(MainWindow).Assembly.GetType("DeepSeekDesktop.PrivateStorage")!;
+                string[] dropped = [Providers.DeepSeek, Providers.Grok, Providers.CodeBuddy, Providers.WorkBuddy, Providers.Qingyan, Providers.DeepAi];
+                var after = (Settings)settingsField.GetValue(window)!;
+                var moved = providerList.Items.Cast<ProviderChannelItem>().ToArray();
+                Check(after.ProviderOrder.SequenceEqual(dropped) && ((Settings)storage.GetMethod("Load")!.Invoke(null, null)!).ProviderOrder.SequenceEqual(dropped)
+                    && after.Provider == Providers.Qingyan && moved.Select(r => r.Provider).SequenceEqual(dropped) && moved[4].Number == "05" && ReferenceEquals(moved[4].ChipBrush, qingyanChip)
+                    && providerList.SelectedIndex == 4 && ((TrackedText)window.FindName("ChannelTag")).Text == "CHANNEL 05 /06",
+                    "Dropping must save the order, renumber the rows, keep each chip's colour with its channel and keep the active channel.");
+                Check(containers.All(c => !(c.RenderTransform is TranslateTransform { Y: not 0 })), "Dropping must clear the drag offsets.");
+                // Esc cancels a drag wherever the focus is: the rows go back and nothing is saved.
+                var beforeEsc = ((Settings)settingsField.GetValue(window)!).ProviderOrder.ToArray();
+                Layout();
+                var rebuilt = Enumerable.Range(0, 6).Select(i => (FrameworkElement)providerList.ItemContainerGenerator.ContainerFromIndex(i)).ToArray();
+                typeof(MainWindow).GetMethod("StartChannelDrag", flags)!.Invoke(window, new object[] { providerList.Items.Cast<ProviderChannelItem>().First() });
+                typeof(MainWindow).GetMethod("DragChannelBy", flags)!.Invoke(window, new object[] { pitch * 2 });
+                bool dragHeld = typeof(MainWindow).GetField("dragItem", flags)!.GetValue(window) != null;
+                using (var keySource = new System.Windows.Interop.HwndSource(new System.Windows.Interop.HwndSourceParameters("UiChecks keys")))
+                    window.RaiseEvent(new System.Windows.Input.KeyEventArgs(System.Windows.Input.Keyboard.PrimaryDevice, keySource, 0, System.Windows.Input.Key.Escape) { RoutedEvent = UIElement.PreviewKeyDownEvent });
+                Check(dragHeld && typeof(MainWindow).GetField("dragItem", flags)!.GetValue(window) == null && ((Settings)settingsField.GetValue(window)!).ProviderOrder.SequenceEqual(beforeEsc)
+                    && rebuilt.All(c => c != null && !(c.RenderTransform is TranslateTransform { Y: not 0 }) && c.Opacity == 1), "Esc must cancel a drag without saving.");
+                // Alt+↑ moves the focused row one place up.
+                typeof(MainWindow).GetMethod("MoveChannelBy", flags)!.Invoke(window, new object[] { moved[4], -1 });
+                Check(((Settings)settingsField.GetValue(window)!).ProviderOrder.SequenceEqual(new[] { Providers.DeepSeek, Providers.Grok, Providers.CodeBuddy, Providers.Qingyan, Providers.WorkBuddy, Providers.DeepAi }),
+                    "Alt+↑ must move the row one place up and save.");
+                typeof(MainWindow).GetMethod("MoveChannelBy", flags)!.Invoke(window, new object[] { providerList.Items.Cast<ProviderChannelItem>().First(), -1 });
+                Check(((Settings)settingsField.GetValue(window)!).ProviderOrder[0] == Providers.DeepSeek, "The first row must not move further up.");
+            }
+            finally { typeof(MainWindow).GetField("initialized", flags)!.SetValue(window, false); }
+            settingsField.SetValue(window, fixture);
+            foreach (var method in new[] { "LoadSettings", "LoadAccounts", "ResetAccount" }) typeof(MainWindow).GetMethod(method, flags)!.Invoke(window, null);
+            Layout();
+
+            // Account cards (§3): masked identity over credential and state; the account name only on hover; no secret anywhere.
+            var accountList = (ListBox)window.FindName("AccountList");
+            var cardTexts = Descendants(accountList).OfType<TextBlock>().Where(Shown).Select(t => t.Text).ToArray();
+            Check(cardTexts.Any(t => t.StartsWith("token ••••", StringComparison.Ordinal) && t.Length == "token ••••".Length + 4) && cardTexts.Contains("refresh_token 已加密保存 · 已启用")
+                && !cardTexts.Contains("清言 fixture") && !cardTexts.Any(t => t.Contains("fixture-only", StringComparison.Ordinal))
+                && Descendants(accountList).OfType<DockPanel>().Any(d => d.ToolTip as string == "清言 fixture" && d.Background == Brushes.Transparent),
+                "Account cards must show a masked identity and keep the name for the tooltip, over the whole card.");
+            Check(AccountDisplay.MaskedIdentity(new Account { Login = "e2e.user@example.test" }) == "e2•••@example.test"
+                && AccountDisplay.CardSubtitle(new Account { Login = "e2e.user@example.test", Enabled = false }) == "独立 device_id · 已停用", "DeepSeek cards must mask the login and name the device_id credential.");
+            var secretAccounts = new[]
+            {
+                new Account { Provider = Providers.DeepSeek, Login = "13800006223", Password = "fixture-secret-password", DeviceId = "fixture-secret-device" },
+                new Account { Provider = Providers.Qingyan, RefreshToken = "fixture-secret-qingyan-token" },
+                new Account { Provider = Providers.Grok, AccessToken = "fixture-secret-grok-access", RefreshToken = "fixture-secret-grok-refresh" },
+                new Account { Provider = Providers.CodeBuddy, AccessToken = "fixture-secret-buddy-access", RefreshToken = "fixture-secret-buddy-refresh", BuddyUserId = "fixture-user-123456" },
+                new Account { Provider = Providers.DeepAi, AccessToken = "fixture-secret-deepai-key-0000" }
+            };
+            Check(secretAccounts.All(a => !(AccountDisplay.MaskedIdentity(a) + AccountDisplay.CardSubtitle(a)).Contains("secret", StringComparison.Ordinal))
+                && AccountDisplay.MaskedIdentity(secretAccounts[1]) != AccountDisplay.MaskedIdentity(new Account { Provider = Providers.Qingyan, RefreshToken = "fixture-secret-qingyan-other" }),
+                "Card identities must never contain a secret, yet tell token-only accounts apart.");
+
+            // A channel without accounts shows the dashed empty card that names its sign-in method.
+            fixture.Provider = Providers.WorkBuddy;
+            foreach (var method in new[] { "LoadSettings", "LoadAccounts", "ResetAccount", "UpdateEmptyAccountsVisibility" }) typeof(MainWindow).GetMethod(method, flags)!.Invoke(window, null);
+            Check(((FrameworkElement)window.FindName("EmptyAccountsPanel")).Visibility == Visibility.Visible && ((TextBlock)window.FindName("EmptyAccountsText")).Text.Contains("Google 账号"),
+                "An empty channel must say how its accounts sign in.");
+            fixture.Provider = Providers.Qingyan;
+            foreach (var method in new[] { "LoadSettings", "LoadAccounts", "ResetAccount", "UpdateEmptyAccountsVisibility" }) typeof(MainWindow).GetMethod(method, flags)!.Invoke(window, null);
         }
         Check(((CheckBox)window.FindName("QingyanThinkingBox")).IsChecked == false && ((CheckBox)window.FindName("QingyanReuseBox")).IsChecked == false, "Qingyan thinking and conversation reuse must default to off.");
         fixture.QingyanReuseConversation = true;
@@ -409,18 +499,19 @@ internal static class Program
         Check(((FrameworkElement)window.FindName("ModelHintRow")).Visibility == Visibility.Visible && ((TextBlock)window.FindName("ModelHint")).Text.Contains("/v1/responses"), "DeepAI Code must display its ModelHint guidance for /v1/models IDs and Responses-only routing.");
         pages.SelectedIndex = 0;
         root.Measure(new Size(1080, 740)); root.Arrange(new Rect(0, 0, 1080, 740)); root.UpdateLayout();
-        Check(Descendants(accounts).OfType<TextBlock>().Any(t => t.Text == "Theos 按需查询"), "DeepAI rows must initially show on-demand Theos badge.");
+        Check(Descendants(accounts).OfType<TextBlock>().Any(t => t.Text == "Theos 按需查询" && Shown(t)), "DeepAI rows must initially show on-demand Theos badge.");
         AccountDisplay.SessionQuotas[deepAiAccount.Id] = "128.5 Theos";
         typeof(MainWindow).GetMethod("RefreshAccountBadges", flags)!.Invoke(window, null);
         root.Measure(new Size(1080, 740)); root.Arrange(new Rect(0, 0, 1080, 740)); root.UpdateLayout();
-        Check(Descendants(accounts).OfType<TextBlock>().Any(t => t.Text == "128.5 Theos"), "Refreshing account badges after a balance query must immediately update the row badge.");
+        Check(Descendants(accounts).OfType<TextBlock>().Any(t => t.Text == "128.5 Theos" && Shown(t)), "Refreshing account badges after a balance query must immediately update the row badge.");
         AccountDisplay.SessionQuotas.Clear();
         {
             var quotaSettings = new Settings { Provider = Providers.Qingyan, HourlyQuota = 50, Accounts = [new Account { Provider = Providers.Qingyan, Name = "清言配额测试", RefreshToken = "fixture-qingyan-quota-token-0000" }] };
             typeof(MainWindow).GetField("settings", flags)!.SetValue(window, quotaSettings);
             foreach (var method in new[] { "LoadSettings", "LoadAccounts", "ResetAccount" }) typeof(MainWindow).GetMethod(method, flags)!.Invoke(window, null);
             root.Measure(new Size(1080, 740)); root.Arrange(new Rect(0, 0, 1080, 740)); root.UpdateLayout();
-            Check(Descendants(accounts).OfType<TextBlock>().Any(t => t.Text == "上限 50 次/时"), "Account quota badges must reflect the configured HourlyQuota rather than a hardcoded 10.");
+            Check(!Descendants(accounts).OfType<TextBlock>().Any(t => t.Text.StartsWith("上限", StringComparison.Ordinal) && Shown(t)) && AccountDisplay.QuotaLabel(quotaSettings.Accounts[0], AccountDisplay.CurrentHourlyQuota) == "上限 50 次/时",
+                "Only DeepAI Code cards carry a quota tag (§3); the label behind it still follows the configured HourlyQuota rather than a hardcoded 10.");
         }
         using (var isolatedRotationScope = new TempDataScope())
         {
@@ -519,7 +610,7 @@ internal static class Program
                 System.Windows.Threading.Dispatcher.PushFrame(pumpFrame);
                 Check(AccountDisplay.SessionQuotas.ContainsKey(deepB.Id), "Row quota query against stubbed HTTP must succeed.");
                 root.Measure(new Size(1080, 740)); root.Arrange(new Rect(0, 0, 1080, 740)); root.UpdateLayout();
-                Check(queriedApiKey == deepB.AccessToken && Descendants(accounts).OfType<TextBlock>().Any(t => t.Text == "88.5 Theos"), "Clicking 查额度 on row B must query B's credentials and update B's badge.");
+                Check(queriedApiKey == deepB.AccessToken && Descendants(accounts).OfType<TextBlock>().Any(t => t.Text == "88.5 Theos" && Shown(t)), "Clicking 查额度 on row B must query B's credentials and update B's badge.");
                 Check((int)typeof(MainWindow).GetField("editing", flags)!.GetValue(window)! == 0 && accounts.SelectedIndex == 0 && ((TextBox)window.FindName("AccountName")).Text == "DeepAI A Edited" && !((TextBlock)window.FindName("DeepAiBalanceStatus")).Text.Contains("88.5"), "Querying row B must leave an open editor for account A untouched.");
                 typeof(MainWindow).GetMethod("SaveAccount_Click", flags)!.Invoke(window, new object[] { window, new RoutedEventArgs() });
                 var afterSave = ((Settings)typeof(MainWindow).GetField("settings", flags)!.GetValue(window)!).Accounts;
@@ -629,9 +720,54 @@ internal static class Program
             {
                 // The core card while running: lit, with its breathing and ring loops wanted; a click only explains the long press.
                 var motion = (MotionHost)typeof(MainWindow).GetProperty("Motion", flags)!.GetValue(window)!;
+                pages.SelectedIndex = 0;
+                root.Measure(new Size(1080, 740)); root.Arrange(new Rect(0, 0, 1080, 740)); root.UpdateLayout();
                 Check(((TrackedText)window.FindName("CoreStateLabel")).Text == "CORE · ONLINE" && ((UIElement)window.FindName("OrbOff")).Opacity == 0
-                    && ((UIElement)window.FindName("CoreHalo")).Opacity == 1 && motion.Loops.Count(l => l.IsWanted) == 2,
-                    "A running service must light the orb and want its breathing and ring loops.");
+                    && ((UIElement)window.FindName("CoreHalo")).Opacity == 1 && motion.Loops.Count(l => l.IsWanted) == 4,
+                    "A running service must light the orb and want its breathing, ring, scope and status-light loops.");
+                // The list while running (§5.3): the active row is live, the others dim, and the badge and hint say why.
+                var live = providerList.Items.Cast<ProviderChannelItem>().Single(i => i.IsActive);
+                var liveRow = (FrameworkElement)providerList.ItemContainerGenerator.ContainerFromItem(live);
+                var otherRow = (FrameworkElement)providerList.ItemContainerGenerator.ContainerFromItem(providerList.Items.Cast<ProviderChannelItem>().First(i => !i.IsActive));
+                Check(live.IsLive && live.Subtitle == "当前服务通道 · 运行中" && liveRow.Opacity == 1 && otherRow.Opacity == 0.45
+                    && ((TextBlock)window.FindName("ChannelListHint")).Text == "停止服务后可切换" && ((TextBlock)window.FindName("ChannelBadgeText")).Text == "● 当前服务通道 · 运行中",
+                    "While running, the active row must be live, the other rows dimmed, and the badge and hint must say so.");
+                // The line runs from the active row's centre to the orb (§5.4).
+                var stage = (UIElement)((Decorator)window.FindName("Stage")).Child;
+                double rowY = Math.Round(liveRow.TranslatePoint(new Point(0, liveRow.ActualHeight / 2), stage).Y, 1);
+                var lineCore = (System.Windows.Shapes.Path)window.FindName("LineCore");
+                Check(((FrameworkElement)window.FindName("ChannelLine")).Visibility == Visibility.Visible && lineCore.StrokeDashArray == null
+                    && Math.Abs(lineCore.Data.Bounds.Bottom - rowY) < 0.01 && Math.Abs(Canvas.GetTop((UIElement)window.FindName("LineNode")) + 3.5 - rowY) < 0.01,
+                    "A running service must draw a solid line from the active row to the orb.");
+                // Request dots climb it only when someone can see them; failures are rose.
+                var simulate = typeof(MotionHost).GetMethod("Simulate", flags)!;
+                var dots = ((Canvas)window.FindName("PulseLayer")).Children.OfType<Grid>().ToArray();
+                typeof(MainWindow).GetMethod("RequestPulse", flags)!.Invoke(window, new object[] { 3, 0 });
+                Check(dots.All(d => !d.HasAnimatedProperties), "Request dots must not run while the window is hidden.");
+                simulate.Invoke(motion, new object[] { true, false, true });
+                typeof(MainWindow).GetMethod("RequestPulse", flags)!.Invoke(window, new object[] { 9, 1 });
+                Color DotColor(int i) => ((SolidColorBrush)((System.Windows.Shapes.Shape)dots[i].Children[1]).Fill).Color;
+                var failColor = ((SolidColorBrush)Application.Current.Resources["EpPulseFail"]!).Color;
+                var pulseColor = ((SolidColorBrush)Application.Current.Resources["EpPulse"]!).Color;
+                Check(dots.Count(d => d.HasAnimatedProperties) == 6 && dots.Take(6).All(d => d.HasAnimatedProperties) && DotColor(5) == failColor && DotColor(0) == pulseColor,
+                    "A poll with requests must send at most six dots, the failed one last in rose.");
+                // The next poll comes while the last dots still climb: it takes fresh dots and leaves those alone.
+                typeof(MainWindow).GetMethod("RequestPulse", flags)!.Invoke(window, new object[] { 2, 1 });
+                Check(dots.Length == 12 && dots.Count(d => d.HasAnimatedProperties) == 8 && DotColor(5) == failColor && DotColor(6) == pulseColor && DotColor(7) == failColor,
+                    "A following poll must not cut short the dots still climbing.");
+                // A failure that ends a poll after its request still sends its rose dot.
+                typeof(MainWindow).GetMethod("RequestPulse", flags)!.Invoke(window, new object[] { 0, 1 });
+                Check(dots[8].HasAnimatedProperties && DotColor(8) == failColor, "A late failure must still send a rose dot.");
+                foreach (var dot in dots) { dot.BeginAnimation(UIElement.OpacityProperty, null); ((TranslateTransform)dot.RenderTransform).BeginAnimation(TranslateTransform.YProperty, null); }
+                // On another page the core card and the list are not shown: their loops and the dots rest until the page returns.
+                pages.SelectedIndex = 1;
+                typeof(MainWindow).GetMethod("RequestPulse", flags)!.Invoke(window, new object[] { 3, 0 });
+                Check(motion.Loops.Where(l => l.IsWanted).All(l => l.IsHeld && !l.IsRunning) && dots.All(d => !d.HasAnimatedProperties),
+                    "Loops and request dots on the first page must rest while another page is shown.");
+                pages.SelectedIndex = 0;
+                Check(motion.Loops.Where(l => l.IsWanted).All(l => !l.IsHeld && l.IsRunning), "Returning to the first page must resume its loops.");
+                simulate.Invoke(motion, new object[] { false, false, SystemParameters.ClientAreaAnimation });
+                foreach (var dot in dots) { dot.BeginAnimation(UIElement.OpacityProperty, null); ((TranslateTransform)dot.RenderTransform).BeginAnimation(TranslateTransform.YProperty, null); }
                 Check(System.Windows.Automation.AutomationProperties.GetName(orb).Contains("长按"), "The running orb must announce the long press.");
                 typeof(MainWindow).GetMethod("CoreOrb_Click", flags)!.Invoke(window, new object[] { orb, new RoutedEventArgs() });
                 Check(((TextBlock)window.FindName("Notice")).Text == "长按光球 0.6 秒可停止服务" && ServiceStateOf() == ServiceVisual.Running, "Clicking the running orb must only explain the long press.");
@@ -756,6 +892,18 @@ internal static class Program
         Call("SelectPage", 0);
         Call("ShowCounts", 1284L, 1261L, 23L);
         Render("3-running.png");
+        // Request dots only exist in motion; place three along the line, the last one failed, to show what they look like.
+        var dots = ((Canvas)window.FindName("PulseLayer")).Children.OfType<Grid>().Take(3).ToArray();
+        var node = (FrameworkElement)window.FindName("LineNode");
+        double bottom = Canvas.GetTop(node) + node.Height / 2;
+        for (int k = 0; k < dots.Length; k++)
+        {
+            foreach (var shape in dots[k].Children.OfType<System.Windows.Shapes.Shape>()) shape.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, k == 2 ? "EpPulseFail" : "EpPulse");
+            ((TranslateTransform)dots[k].RenderTransform).Y = bottom - 7 - (bottom - 178) * (0.25 + 0.3 * k);
+            dots[k].Opacity = 1;
+        }
+        Render("3b-running-request-dots.png");
+        foreach (var dot in dots) dot.Opacity = 0;
         var ring = (System.Windows.Shapes.Shape)window.FindName("CorePressRing");
         ring.Visibility = Visibility.Visible;
         ring.StrokeDashOffset = ring.StrokeDashArray[0] * 0.4;
@@ -768,6 +916,14 @@ internal static class Program
         Call("HideNotice");
         Render("7-minimum-920x560.png", 920, 560);
         AccountDisplay.SessionQuotas.Clear();
+    }
+
+    // Visible as far as the element tree goes (the checks never show the window, so IsVisible stays false).
+    private static bool Shown(DependencyObject node)
+    {
+        for (DependencyObject? element = node; element != null; element = VisualTreeHelper.GetParent(element))
+            if (element is UIElement { Visibility: not Visibility.Visible }) return false;
+        return true;
     }
 
     private static IEnumerable<DependencyObject> Descendants(DependencyObject node)

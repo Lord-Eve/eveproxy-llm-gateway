@@ -55,6 +55,16 @@ public static class Providers
             ? list
             : DefaultOrder.ToList();
     }
+    // Moves one channel to a new position (clamped to the list), keeping the others in their order.
+    public static List<string> Move(IEnumerable<string> order, string provider, int toIndex)
+    {
+        var list = NormalizeOrder(order);
+        int from = list.IndexOf(provider);
+        if (from < 0) return list;
+        list.RemoveAt(from);
+        list.Insert(Math.Clamp(toIndex, 0, list.Count), provider);
+        return list;
+    }
     public static bool IsBuddyLoginHost(string provider, string host) => provider switch
     {
         CodeBuddy => CodeBuddyLoginHosts.Contains(host), WorkBuddy => WorkBuddyLoginHosts.Contains(host), _ => false

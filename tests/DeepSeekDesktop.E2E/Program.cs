@@ -139,7 +139,7 @@ internal static class Scenarios
         Harness.Invoke(h.Get(window, "SaveAccountButton"));
         h.WaitUntil(() => h.TextOf(window, "AccountSummary") == "DeepSeek · 1 个账号 · 1 个启用", "the account to be saved");
         h.WaitUntil(() => h.TextOf(window, "Notice").Contains("账号已加密保存"), "the save confirmation");
-        h.Check(Harness.FindByName(window, "e2•••@example.test · 独立 device_id", ControlType.Text) != null, "The account row must mask the login.");
+        h.Check(Harness.FindByName(window, "e2•••@example.test", ControlType.Text) != null && Harness.FindByName(window, "独立 device_id · 已启用", ControlType.Text) != null, "The account card must mask the login and name its credential.");
         h.CheckNotShown(window, "account list", Password, Device);
         var saved = h.ReadSettings(data).Accounts.Single();
         h.Check(saved.Password == Password && saved.DeviceId == Device && saved.Login == "e2e.user@example.test", "The account must be saved as entered.");
