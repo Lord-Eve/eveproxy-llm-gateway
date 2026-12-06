@@ -4,7 +4,8 @@
 (* shell:                                                                  *)
 (*   MainWindow.Service.cs  StartServiceAsync, StopServiceAsync,           *)
 (*                          StartRequested (--start-service), RefreshAsync *)
-(*   MainWindow.xaml.cs     Initialize (launch decision), QuitAsync        *)
+(*   MainWindow.xaml.cs     Initialize (launch decision), QuitAsync,       *)
+(*                          Provider_SelectionChanged (clears a failure)   *)
 (*   EngineHost.cs          StartAsync / StopAsync, their SemaphoreSlim    *)
 (*                          gate and the `starting` cancellation source    *)
 (*   ServiceLaunch.cs       ShouldStart, AfterUpdateResume                 *)
@@ -226,6 +227,15 @@ StopContinue ==
                    startStops, quitPc, crashPc, gate, waiting, hostOk, token, running, ready, intent,
                    exitedRunning>>
 
+\* Choosing another channel (Save refuses while the engine runs or a start or stop is in progress):
+\* a failed start belonged to the previous channel, so the window shows stopped again.
+SwitchChannel ==
+    /\ app = "up" /\ ~running /\ ~busy /\ ~stopInProgress
+    /\ failed' = FALSE
+    /\ UNCHANGED <<desired, launches, app, busy, stopInProgress, quitting, stopRequests, startPc,
+                   startManual, startStops, stopPc, quitPc, crashPc, gate, waiting, host, hostOk, token,
+                   running, ready, intent, exitedRunning>>
+
 \* "退出程序" from the sidebar or tray, or a prepared update: stop the service, then exit.
 Quit ==
     /\ app = "up" /\ ~quitting
@@ -307,7 +317,7 @@ Internal ==
     \/ StartContinue \/ StopContinue \/ QuitContinue \/ CrashContinue
 
 External ==
-    \/ ClickStart \/ SignalStart \/ CloseDialog \/ ClickStop \/ Quit \/ RefreshCleanup
+    \/ ClickStart \/ SignalStart \/ CloseDialog \/ ClickStop \/ SwitchChannel \/ Quit \/ RefreshCleanup
     \/ EngineExits \/ Kill \/ Launch
 
 Next == Internal \/ External
