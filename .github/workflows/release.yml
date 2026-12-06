@@ -38,6 +38,10 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
+      # Checked out first so that the check below knows which assets this tag's packaging produces.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - name: Check existing release
         id: release-state
         shell: pwsh
@@ -49,7 +53,9 @@ jobs:
           if ($tag -notmatch '^v\d+\.\d+\.\d+$') { throw 'Expected an existing numeric version tag.' }
           $package = "DeepSeekDesktop-$($tag.Substring(1))-win-x64"
           # The full package and its checksum, then the split update: three component packages and their manifest.
-          $expected = @("$package.zip", "$package.zip.sha256", "$package-app.zip", "$package-runtime.zip", "$package-engine.zip", "$package.manifest.json")
+          # Tags from before split updates package only the first two.
+          $expected = @("$package.zip", "$package.zip.sha256")
+          if (Test-Path 'src/DeepSeekDesktop.Core/UpdateManifest.cs') { $expected += @("$package-app.zip", "$package-runtime.zip", "$package-engine.zip", "$package.manifest.json") }
           $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
           $uri = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/releases/tags/$tag"
           $release = $null
@@ -66,14 +72,11 @@ jobs:
           }
           "complete=$($complete.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           if ($complete) { Write-Host "Release $tag already has every asset; nothing to publish." }
-      - uses: actions/checkout@v7
-        if: steps.release-state.outputs.complete != 'true'
-        with:
-          ref: ${{ inputs.tag || github.ref }}
+      # The checked-out tag's global.json selects the SDK, so older tags keep building with their own SDK.
       - uses: actions/setup-dotnet@v6
         if: steps.release-state.outputs.complete != 'true'
         with:
-          dotnet-version: 10.0.x
+          global-json-file: global.json
       - uses: actions/setup-python@v7
         if: steps.release-state.outputs.complete != 'true'
         with:
@@ -126,7 +129,7 @@ jobs:
             $sha = [Security.Cryptography.SHA256]::Create()
             try {
               $lines = foreach ($entry in $archive.Entries) {
-                if ($entry.FullName.EndsWith('/')) { continue }
+                if ($entry.FullName.EndsWith('/') -or $entry.FullName.EndsWith('\')) { continue }
                 $stream = $entry.Open()
                 try { $hash = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '') } finally { $stream.Dispose() }
                 $entry.FullName.Replace('\', '/') + ' ' + $hash
@@ -167,45 +170,48 @@ jobs:
           $tempDir = Join-Path $env:RUNNER_TEMP ('release-repair-' + [Guid]::NewGuid().ToString('N'))
           New-Item $tempDir -ItemType Directory | Out-Null
           try {
+            function Get-Published([string]$Name, [string]$Failure) {
+              $path = Join-Path $tempDir $Name
+              if (!(Test-Path $path)) {
+                gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern $Name --dir $tempDir
+                if ($LASTEXITCODE -ne 0) { throw $Failure }
+              }
+              $path
+            }
             $missing = @()
             if ($zipName -in $existing -and $hashName -notin $existing) {
               # Hash the published ZIP, since a rebuild can produce different ZIP bytes.
-              gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern $zipName --dir $tempDir
-              if ($LASTEXITCODE -ne 0) { throw 'Could not download the published ZIP to restore its checksum.' }
-              $hash = (Get-FileHash (Join-Path $tempDir $zipName) -Algorithm SHA256).Hash.ToLowerInvariant()
+              $hash = (Get-FileHash (Get-Published $zipName 'Could not download the published ZIP to restore its checksum.') -Algorithm SHA256).Hash.ToLowerInvariant()
               $restoredHash = Join-Path $tempDir $hashName
               [IO.File]::WriteAllText($restoredHash, "$hash  $zipName`n", [Text.UTF8Encoding]::new($false))
               $missing = @($restoredHash)
             } elseif ($hashName -in $existing -and $zipName -notin $existing) {
-              gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern $hashName --dir $tempDir
-              if ($LASTEXITCODE -ne 0) { throw 'Could not download the published checksum.' }
-              $checksum = [IO.File]::ReadAllText((Join-Path $tempDir $hashName)).Trim()
+              $checksum = [IO.File]::ReadAllText((Get-Published $hashName 'Could not download the published checksum.')).Trim()
               $hash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
               if ($checksum -cne "$hash  $zipName") { throw 'The rebuilt ZIP does not match the published checksum; existing assets were preserved. Recover the original ZIP from the build artifacts.' }
               $missing = @($zipPath)
             } elseif ($zipName -notin $existing) {
               $missing = @($zipPath, $hashPath)
             }
-            # A missing split asset is added only if it agrees with what is already published: components must
-            # have exactly the files of a published manifest, and a manifest describing the rebuild is added
-            # only after every published component turned out identical to the rebuild.
+            # Everything taken from this rebuild must have the same files as what is already published, on either
+            # side: the full package, the published manifest, or published component packages. Only a checksum
+            # derived from the published ZIP needs no comparison.
             $missingComponents = @($componentNames | Where-Object { $_ -notin $existing })
-            if ($split -and $manifestName -in $existing) {
-              if ($missingComponents.Count) {
-                gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern $manifestName --dir $tempDir
-                if ($LASTEXITCODE -ne 0) { throw 'Could not download the published update manifest.' }
-                foreach ($name in $missingComponents) {
-                  $component = $name.Substring($package.Length + 1).Replace('.zip', '')
-                  if ((Get-ManifestFiles (Join-Path $tempDir $manifestName) $component) -cne (Get-ManifestFiles (Join-Path 'dist' $manifestName) $component)) {
-                    throw 'A rebuilt update component does not match the published manifest; existing assets were preserved.'
-                  }
+            $rebuilt = @($expected | Where-Object { $_ -notin $existing -and !($_ -eq $hashName -and $zipName -in $existing) })
+            if ($rebuilt.Count -and $zipName -in $existing -and
+                (Get-ZipContent (Get-Published $zipName 'Could not download the published ZIP.')) -cne (Get-ZipContent $zipPath)) {
+              throw 'The rebuild differs from the published full package; existing assets were preserved. Clients use the full package until it is reviewed.'
+            }
+            if ($rebuilt.Count -and $split -and $manifestName -in $existing) {
+              $published = Get-Published $manifestName 'Could not download the published update manifest.'
+              foreach ($component in @('app', 'runtime', 'engine')) {
+                if ((Get-ManifestFiles $published $component) -cne (Get-ManifestFiles (Join-Path 'dist' $manifestName) $component)) {
+                  throw 'The rebuild does not match the published manifest; existing assets were preserved.'
                 }
               }
-            } elseif ($split) {
+            } elseif ($rebuilt.Count -and $split) {
               foreach ($name in @($componentNames | Where-Object { $_ -in $existing })) {
-                gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern $name --dir $tempDir
-                if ($LASTEXITCODE -ne 0) { throw 'Could not download a published update component.' }
-                if ((Get-ZipContent (Join-Path $tempDir $name)) -cne (Get-ZipContent (Join-Path 'dist' $name))) {
+                if ((Get-ZipContent (Get-Published $name 'Could not download a published update component.')) -cne (Get-ZipContent (Join-Path 'dist' $name))) {
                   throw 'A published update component differs from the rebuild; existing assets were preserved. Clients use the full package until it is reviewed.'
                 }
               }

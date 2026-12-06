@@ -45,8 +45,26 @@ function New-Component([string]$Path, [hashtable]$Files) {
 }
 $componentFiles = @{ app = @{ 'DeepSeekDesktop.exe' = 'app' }; runtime = @{ 'runtime/host/fxr/10.0.15/hostfxr.dll' = 'fxr' }; engine = @{ 'engine/ds-free-api.exe' = 'engine' } }
 function Get-TextHash([string]$Text) { Get-Hash ([Text.Encoding]::UTF8.GetBytes($Text)) }
-$localBytes = [Text.Encoding]::UTF8.GetBytes('rebuilt ZIP fixture')
-$remoteBytes = [Text.Encoding]::UTF8.GetBytes('original published ZIP fixture')
+# Full packages as bytes. A rebuild has the same files in different ZIP bytes (here: other separators and compression,
+# as Compress-Archive in Windows PowerShell writes `\`); a different build has different files.
+function New-ZipBytes([hashtable]$Files, [string]$Separator, [IO.Compression.CompressionLevel]$Level) {
+    $stream = [IO.MemoryStream]::new()
+    $archive = [IO.Compression.ZipArchive]::new($stream, [IO.Compression.ZipArchiveMode]::Create, $true)
+    try {
+        [void]$archive.CreateEntry("$package$Separator")
+        foreach ($name in $Files.Keys | Sort-Object) {
+            $writer = [IO.StreamWriter]::new($archive.CreateEntry("$package$Separator$($name.Replace('/', $Separator))", $Level).Open())
+            try { $writer.Write($Files[$name]) } finally { $writer.Dispose() }
+        }
+    } finally { $archive.Dispose() }
+    $stream.ToArray()
+}
+$packageFiles = @{}
+foreach ($component in $componentFiles.Values) { foreach ($name in $component.Keys) { $packageFiles[$name] = $component[$name] } }
+$localBytes = New-ZipBytes $packageFiles '\' ([IO.Compression.CompressionLevel]::Optimal)
+$remoteBytes = New-ZipBytes $packageFiles '/' ([IO.Compression.CompressionLevel]::NoCompression)
+$differentFiles = @{} + $packageFiles; $differentFiles['DeepSeekDesktop.exe'] = 'an earlier build'
+$differentBytes = New-ZipBytes $differentFiles '/' ([IO.Compression.CompressionLevel]::NoCompression)
 function Get-Hash([byte[]]$Bytes) {
     $sha = [Security.Cryptography.SHA256]::Create()
     try { ([BitConverter]::ToString($sha.ComputeHash($Bytes))).Replace('-', '').ToLowerInvariant() }
@@ -75,7 +93,8 @@ function Invoke-Scenario {
         [string]$Tag = 'v0.4.1',
         [string]$PublishedManifest = '',
         [bool]$PublishedComponentDiffers = $false,
-        [bool]$SplitBuild = $true
+        [bool]$SplitBuild = $true,
+        [bool]$PublishedZipDiffers = $false
     )
     $tempRoot = Join-Path ([IO.Path]::GetTempPath()) ('release-check-' + [Guid]::NewGuid().ToString('N'))
     New-Item $tempRoot -ItemType Directory | Out-Null
@@ -105,6 +124,7 @@ function Invoke-Scenario {
         $localManifest = $manifest | ConvertTo-Json -Depth 5
         [IO.File]::WriteAllText((Join-Path $tempRoot "dist/$manifestName"), $localManifest)
         if (!$SplitBuild) { Remove-Item (Join-Path $tempRoot "dist/$package-*.zip"), (Join-Path $tempRoot "dist/$manifestName") }
+        else { New-Item 'src/DeepSeekDesktop.Core' -ItemType Directory -Force | Out-Null; [IO.File]::WriteAllText((Join-Path $tempRoot 'src/DeepSeekDesktop.Core/UpdateManifest.cs'), '// split updates') }
         if (!$PublishedManifest) { $PublishedManifest = $localManifest }
         $uploadCalls = [Collections.Generic.List[object]]::new()
         $httpCalls = [Collections.Generic.List[string]]::new()
@@ -134,7 +154,7 @@ function Invoke-Scenario {
                     $pattern = $args[[Array]::IndexOf($args, '--pattern') + 1]
                     $directory = $args[[Array]::IndexOf($args, '--dir') + 1]
                     if ($pattern -eq $zipName) {
-                        [IO.File]::WriteAllBytes((Join-Path $directory $zipName), $remoteBytes)
+                        [IO.File]::WriteAllBytes((Join-Path $directory $zipName), $(if ($PublishedZipDiffers) { $differentBytes } else { $remoteBytes }))
                     } elseif ($pattern -eq $hashName) {
                         [IO.File]::WriteAllText((Join-Path $directory $hashName), $DownloadChecksum)
                     } elseif ($pattern -eq $manifestName) {
@@ -184,6 +204,9 @@ Invoke-Scenario 'Missing checksum needs repair' $checkScript @((New-Release @($z
 Invoke-Scenario 'Missing split update assets need repair' $checkScript @((New-Release @($zipName, $hashName))) {
     Assert ((Get-Content $env:GITHUB_OUTPUT -Raw).Trim() -eq 'complete=false') 'A release without its update components was skipped.'
 }
+Invoke-Scenario 'A complete release of a tag from before split updates skips the build' $checkScript @((New-Release @($zipName, $hashName))) {
+    Assert ((Get-Content $env:GITHUB_OUTPUT -Raw).Trim() -eq 'complete=true') 'A complete pre-split release was rebuilt.'
+} -SplitBuild $false
 Invoke-Scenario 'Invalid tag is rejected before API access' $checkScript @() {
     Assert ($httpCalls.Count -eq 0) 'Invalid tag reached GitHub.'
 } -Tag 'main' -ExpectedError 'Expected an existing numeric version tag.'
@@ -224,6 +247,15 @@ Invoke-Scenario 'Published component equal to the rebuild lets the manifest foll
 Invoke-Scenario 'Published component that differs from the rebuild blocks the manifest' $publishScript @((New-Release @($zipName, $hashName, "$package-app.zip"))) {
     Assert ($uploaded.Count -eq 0) 'A manifest describing the rebuild was published over a different component.'
 } -PublishedComponentDiffers $true -ExpectedError 'differs from the rebuild'
+Invoke-Scenario 'Split assets are refused next to a published full package with other files' $publishScript @((New-Release @($zipName, $hashName))) {
+    Assert ($uploaded.Count -eq 0) 'Split assets of a different build were published next to the full package.'
+} -PublishedZipDiffers $true -ExpectedError 'differs from the published full package'
+Invoke-Scenario 'A missing full package is restored next to matching split assets' $publishScript @((New-Release $splitNames)) {
+    Assert ($uploaded.Count -eq 2 -and $uploaded.ContainsKey($zipName) -and $uploaded.ContainsKey($hashName)) 'Only the full package and its checksum should be uploaded.'
+}
+Invoke-Scenario 'A missing full package is refused when the rebuild disagrees with the published manifest' $publishScript @((New-Release $splitNames)) {
+    Assert ($uploaded.Count -eq 0) 'A full package with a different app was published next to the split assets.'
+} -PublishedManifest '{"version":"0.4.1","components":{"app":{"files":{"DeepSeekDesktop.exe":"00"}},"runtime":{"files":{}},"engine":{"files":{}}}}' -ExpectedError 'does not match the published manifest'
 Invoke-Scenario 'A tag built before split updates publishes only the full package' $publishScript @((New-Release @($zipName))) {
     Assert ($uploaded.Count -eq 1 -and $uploaded.ContainsKey($hashName)) 'Only the missing checksum of a pre-split tag should be uploaded.'
 } -SplitBuild $false
@@ -250,5 +282,5 @@ Invoke-Scenario 'Empty existing asset is preserved for review' $publishScript @(
 Invoke-Scenario 'Publish permission error cannot create a new release' $publishScript @(403) {
     Assert ($ghCalls.Count -eq 0) 'API permission error reached a mutation.'
 } -ExpectedError 'HTTP 403'
-Write-Host 'PASS: 29 release workflow scenarios (mock GitHub only; no real assets or credentials)'
+Write-Host 'PASS: 33 release workflow scenarios (mock GitHub only; no real assets or credentials)'
 $global:LASTEXITCODE = 0
