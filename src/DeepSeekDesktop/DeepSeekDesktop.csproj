@@ -16,5 +16,6 @@
   <ItemGroup>
     <Resource Include="Assets/eveproxy.ico" />
     <Resource Include="Assets/eveproxy.png" />
+    <Resource Include="Assets/Fonts/*.ttf" />
   </ItemGroup>
 </Project>

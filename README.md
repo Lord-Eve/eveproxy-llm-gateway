@@ -19,16 +19,16 @@
 </p>
 
 <details>
-  <summary>展开同时查看「冰川浅色」与「深海深色」双主题界面</summary>
+  <summary>展开同时查看「晴空浅色」与「夜空深色」双主题界面</summary>
   <br />
   <table>
     <tr>
-      <th width="50%">冰川浅色（Glacier Light）</th>
-      <th width="50%">深海深色（Midnight Dark）</th>
+      <th width="50%">晴空浅色（Clear Sky）</th>
+      <th width="50%">夜空深色（Night Sky）</th>
     </tr>
     <tr>
-      <td><img src="docs/assets/preview-light.png" alt="EveProxy 冰川浅色主题" /></td>
-      <td><img src="docs/assets/preview-dark.png" alt="EveProxy 深海深色主题" /></td>
+      <td><img src="docs/assets/preview-light.png" alt="EveProxy 晴空浅色主题" /></td>
+      <td><img src="docs/assets/preview-dark.png" alt="EveProxy 夜空深色主题" /></td>
     </tr>
   </table>
 </details>

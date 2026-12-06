@@ -117,9 +117,9 @@ internal static class Scenarios
         h.WaitUntil(() => h.TextOf(window, "ApiKeyBox").StartsWith("sk-local-••••", StringComparison.Ordinal), "the eye button to mask the key again");
 
         // The theme switches at once and is remembered.
-        h.Check(h.TextOf(window, "ThemeLabel") == "深海深色", "The light theme must offer the dark one.");
+        h.Check(h.TextOf(window, "ThemeLabel") == "夜空深色", "The light theme must offer the dark one.");
         Harness.Invoke(h.Get(window, "ThemeToggleButton"));
-        h.WaitUntil(() => h.TextOf(window, "ThemeLabel") == "冰川浅色", "the theme to switch");
+        h.WaitUntil(() => h.TextOf(window, "ThemeLabel") == "晴空浅色", "the theme to switch");
         h.WaitUntil(() => h.ReadSettings(data).DarkTheme, "the theme to be saved");
 
         // The account editor rejects incomplete credentials with a clear message and saves nothing.
@@ -198,7 +198,7 @@ internal static class Scenarios
         h.WaitUntil(() => process.HasExited, "the program to exit after 退出程序", 30);
         var again = h.Launch(data);
         var window2 = h.MainWindow(again);
-        h.WaitUntil(() => h.TextOf(window2, "ThemeLabel") == "冰川浅色", "the dark theme after a restart");
+        h.WaitUntil(() => h.TextOf(window2, "ThemeLabel") == "晴空浅色", "the dark theme after a restart");
         h.WaitUntil(() => h.TextOf(window2, "AccountSummary") == "DeepSeek · 1 个账号 · 1 个启用", "the account after a restart");
         h.Check(h.TextOf(window2, "EndpointBox") == $"http://127.0.0.1:{port}/v1", "The port must survive a restart.");
         Thread.Sleep(3000);

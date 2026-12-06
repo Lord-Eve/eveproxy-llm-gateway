@@ -53,6 +53,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     public MainWindow()
     {
         InitializeComponent();
+        Motion = new MotionHost(this);
         FitToWorkArea();
         ApplyCurrentTheme();
         LoadSettings();
@@ -167,7 +168,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         WindowTitleBar.ApplicationTheme = settings.DarkTheme ? Wpf.Ui.Appearance.ApplicationTheme.Dark : Wpf.Ui.Appearance.ApplicationTheme.Light;
         WindowTitleBar.ButtonsForeground = ResourceBrush("EpSecondary");
         ThemeIcon.Symbol = settings.DarkTheme ? Wpf.Ui.Controls.SymbolRegular.WeatherSunny24 : Wpf.Ui.Controls.SymbolRegular.WeatherMoon24;
-        ThemeLabel.Text = settings.DarkTheme ? "冰川浅色" : "深海深色";
+        // The button names the theme it switches to.
+        ThemeLabel.Text = ThemePalette.Name(!settings.DarkTheme);
     }
 
     private void ToggleTheme_Click(object sender, RoutedEventArgs e)
@@ -209,21 +211,19 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     private void RefreshProviderChannelItems()
     {
-        int selectedIndex = Array.IndexOf(ProviderTexts.OrderedProviders, settings.Provider);
-        if (selectedIndex < 0) selectedIndex = 0;
-
         bool prev = loadingProvider;
         loadingProvider = true;
         try
         {
-            ProviderBox.ItemsSource = ProviderTexts.OrderedProviders
+            var items = settings.ProviderOrder
                 .Select(p => new ProviderChannelItem(
                     p,
                     Providers.DisplayName(p),
                     settings.Accounts.Count(a => a.Provider == p && a.Enabled),
                     p == settings.Provider))
                 .ToArray();
-            ProviderBox.SelectedIndex = selectedIndex;
+            ProviderBox.ItemsSource = items;
+            ProviderBox.SelectedItem = items.FirstOrDefault(i => i.IsActive) ?? items[0];
         }
         finally { loadingProvider = prev; }
     }
@@ -290,17 +290,18 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     private void Provider_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (!initialized || loadingProvider || ProviderBox.SelectedIndex < 0) return;
+        // The list follows the user's order, so the selected row names its channel rather than its index.
+        if (!initialized || loadingProvider || ProviderBox.SelectedItem is not ProviderChannelItem selected) return;
         try
         {
             var candidate = Clone();
-            int idx = Math.Clamp(ProviderBox.SelectedIndex, 0, ProviderTexts.OrderedProviders.Length - 1);
-            candidate.Provider = ProviderTexts.OrderedProviders[idx];
+            candidate.Provider = selected.Provider;
             Save(candidate);
             ResetAccount();
             AccountEditorCard.Visibility = Visibility.Collapsed;
             UpdateEmptyAccountsVisibility();
-            poolStatus = null;
+            // A failed start belonged to the previous channel; the new one starts out stopped (§6).
+            poolStatus = null; startFailure = null;
             TestReply.Text = "尚未测试";
             UpdateState();
             BuddyModelsStatus.Text = ProviderTexts.InitialModelCatalogStatus(settings.Provider);
@@ -394,27 +395,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
         ServiceStatus.Text = stopInProgress ? "停止中" : busy ? "正在启动" : ready ? poolStatus?.Title ?? "账号状态待确认" : running ? "初始化中" : startFailure != null ? "自动启动失败" : "已停止";
 
-        if (ready && poolStatus is { HasUsableAccount: true, HasFailures: false })
-        {
-            StatusPill.Background = ResourceBrush("EpSuccessSoft");
-            StatusPill.BorderBrush = Brushes.Transparent;
-            StatusDot.Fill = ResourceBrush("EpSuccess");
-            ServiceStatus.Foreground = ResourceBrush("EpSuccessText");
-        }
-        else if (ready || busy || startFailure != null)
-        {
-            StatusPill.Background = ResourceBrush("EpWarnBg");
-            StatusPill.BorderBrush = ResourceBrush("EpWarnBorder");
-            StatusDot.Fill = ResourceBrush("EpWarn");
-            ServiceStatus.Foreground = ResourceBrush("EpWarn");
-        }
-        else
-        {
-            StatusPill.Background = ResourceBrush("EpSubtleBg");
-            StatusPill.BorderBrush = ResourceBrush("EpBorder");
-            StatusDot.Fill = ResourceBrush("EpTertiary");
-            ServiceStatus.Foreground = ResourceBrush("EpSecondary");
-        }
+        // The pill takes its tone from the same state as the core card, so "停止中" and "初始化中" are amber too.
+        var visual = ServiceVisuals.Of(stopInProgress, busy, running, ready, startFailure != null);
+        SetStatusTone(ServiceVisuals.Tone(visual, poolStatus is { HasUsableAccount: true, HasFailures: false }));
 
         ServiceDetail.Text = ready
             ? poolStatus?.Detail ?? "本地端口已启动，账号状态尚未确认；请等待状态读取或查看日志。"
@@ -422,6 +405,28 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             : startFailure != null ? startFailure + " 修正后可点击“启动服务”重试。"
             : "服务已停止，账号和连接设置可修改。";
         tray?.SetStatus(ServiceStatus.Text);
+
+        // The window's ServiceStates group switches every part that shows the visual state.
+        if (visual != appliedVisual)
+        {
+            appliedVisual = visual;
+            VisualStateManager.GoToElementState(ShellRoot, "Service" + visual, IsVisible);
+        }
+    }
+
+    // Null until the first UpdateState, so the starting state is applied too.
+    private ServiceVisual? appliedVisual;
+    internal ServiceVisual ServiceState => appliedVisual ?? ServiceVisual.Stopped;
+
+    // Continuous animations register here so they pause in the tray, when minimized or with animations turned off.
+    internal MotionHost Motion { get; }
+
+    private void SetStatusTone(string tone)
+    {
+        StatusPill.SetResourceReference(Border.BackgroundProperty, tone + "Bg");
+        StatusPill.SetResourceReference(Border.BorderBrushProperty, tone + "Border");
+        StatusDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, tone + "Dot");
+        ServiceStatus.SetResourceReference(TextBlock.ForegroundProperty, tone + "Text");
     }
 
     internal void SelectPage(int index)
