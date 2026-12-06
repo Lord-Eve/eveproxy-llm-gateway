@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Transcribe architecture facts from the repository into Lean.
 
-Reads every .csproj under src/ and tests/ and the C# sources under src/, and writes
+Reads every .csproj under src/ and tests/, the C# sources under src/ and the `dotnet publish` commands of
+tools/publish-windows.ps1, and writes
 verification/lean/EveProxy/Extracted.lean. The script only records what it finds; the Lean files
 decide whether the facts conform to the design (EveProxy/Conformance.lean). A fact that cannot be
 found is recorded as absent, so a refactor that removes a guard fails a named Lean rule.
@@ -228,6 +229,46 @@ def project(role: str, path: Path) -> dict:
         "linkedSources": sorted(linked),
         "version": versions[0] if versions else None,
     }
+
+
+# --------------------------------------------------------------------------- deployment
+
+DOTNET_SEARCH = {"AppLocal": "appLocal", "AppRelative": "appRelative",
+                 "EnvironmentVariable": "environmentVariable", "Global": "global"}
+
+
+def deployments() -> list[dict]:
+    """The `dotnet publish` commands of the release packaging script, one per published project."""
+    found = []
+    for line in read("tools/publish-windows.ps1").splitlines():
+        match = re.match(r"\s*dotnet publish src/([\w.]+)/\1\.csproj\s(.*)$", line)
+        if not match:
+            continue
+        name, rest = match.groups()
+        props = dict(re.findall(r"-p:(\w+)=(\S+)", rest))
+
+        def flag(key: str) -> bool:
+            value = props.get(key, "").lower()
+            if value not in ("true", "false"):
+                raise ExtractionError(f"publish of {name} must set -p:{key}=true or false")
+            return value == "true"
+
+        search = []
+        for value in filter(None, props.get("AppHostDotNetSearch", "").split(";")):
+            if value not in DOTNET_SEARCH:
+                raise ExtractionError(f"publish of {name}: unknown AppHostDotNetSearch value {value}")
+            search.append(DOTNET_SEARCH[value])
+        relative = props.get("AppHostRelativeDotNet")
+        found.append({
+            "project": name,
+            "selfContained": flag("SelfContained"),
+            "singleFile": flag("PublishSingleFile"),
+            "search": search,
+            "relative": re.split(r"[\\/]", relative) if relative else [],
+        })
+    if not found:
+        raise ExtractionError("no dotnet publish command found in tools/publish-windows.ps1")
+    return found
 
 
 # --------------------------------------------------------------------------- security facts
@@ -473,6 +514,14 @@ def generate() -> str:
             f"    linkedSources := {lean_list(c['linkedSources'])},",
             f"    version := {version} }}" + ("," if i < len(comps) - 1 else ""),
         ]
+    lines.append("]")
+    lines += ["", "def deployments : List Deployment := ["]
+    published = deployments()
+    for i, d in enumerate(published):
+        lines.append(f"  {{ project := {lean_string(d['project'])}, selfContained := {lean_bool(d['selfContained'])}, "
+                     f"singleFile := {lean_bool(d['singleFile'])},")
+        lines.append(f"    search := {lean_list(d['search'], lambda v: '.' + v)}, relative := {lean_list(d['relative'])} }}"
+                     + ("," if i < len(published) - 1 else ""))
     lines.append("]")
     lines += ["", "def listeners : List ListenerSite := ["]
     sites = listeners()

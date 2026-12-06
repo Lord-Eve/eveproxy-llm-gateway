@@ -24,6 +24,8 @@ EveProxy 桌面壳层 (WPF / .NET 10 / WPF-UI)
 - `src/DeepSeekDesktop`：Fluent 桌面窗口、托盘托管、Windows DPAPI/ACL 私有存储、`EngineHost` 后端生命周期管理与软件内更新调度。
 - `src/DeepSeekDesktop.Updater`：无第三方 UI 框架依赖的独立自包含更新器，在主进程退出后执行目录校验、替换、失败回滚与重启。
 
+发布包布局：`DeepSeekDesktop.exe` 是依赖框架的单文件程序（本项目代码与 WPF-UI，约 7 MB），其应用程序主机只在同级 `runtime\` 中查找 .NET（`AppHostDotNetSearch=AppRelative`、`AppHostRelativeDotNet=runtime`），不使用系统安装的 .NET 或 `DOTNET_ROOT`，用户无需另装运行时。`runtime\` 由 `tools/prepare-runtime.ps1` 将 `vendor/runtime-lock.json` 固定版本的官方 Windows Desktop 与 ASP.NET Core 运行时压缩包（SHA-512 校验）合并为标准 .NET 安装布局。`DeepSeekDesktop.Updater.exe` 仍是裁剪后的自包含单文件，不加载它要替换的 `runtime\`。注意它与数据目录下存放引擎临时配置的 `runtime\<随机ID>\` 是两个不同的目录。
+
 桌面端不使用外部网页控制台。读取 Rust 引擎账号池与统计时，每次启动生成一次性随机内部管理凭据；供外部客户端调用的本地 API Key 与内部管理凭据严格分离。运行时产生的临时 TOML 配置与引擎日志保存在 `runtime/<随机ID>/`，停止服务时删除；若进程被强制终止，Windows Job Object 会一并结束子进程，残留临时目录在下次启动时清理。
 
 ## 回归检查边界
@@ -39,6 +41,8 @@ EveProxy 桌面壳层 (WPF / .NET 10 / WPF-UI)
 - 真实 Win11 多显示器 DPI、托盘交互及真实上游账号登录、验证码与额度表现仍须人工验收。
 
 ## 发布维护
+
+升级 .NET 补丁时，按 [.NET 10 发布元数据](https://builds.dotnet.microsoft.com/dotnet/release-metadata/10.0/releases.json) 同步修改 `vendor/runtime-lock.json` 的版本、两个 `win-x64` 运行时压缩包地址与 SHA-512。
 
 1. 同步更新 `src/DeepSeekDesktop/DeepSeekDesktop.csproj` 与 `src/DeepSeekDesktop.Updater/DeepSeekDesktop.Updater.csproj` 的 `<Version>`、`CHANGELOG.md` 以及 `docs/releases/v版本.md`。
 2. 合并至 `main`，等待 `Windows build and checks` 工作流通过。

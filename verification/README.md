@@ -19,7 +19,7 @@ python verification/run.py --tla     # 只运行 TLC
 
 ### 代码事实
 
-`extract_architecture.py` 读取全部 `.csproj` 与 `src/` 下的 C# 源码，生成 `lean/EveProxy/Extracted.lean`（已提交，便于在评审中看到架构变化）。脚本只转录事实，不做判断；找不到的守卫记录为“不存在”。`Conformance.lean` 逐条用 `decide` 检查事实是否符合设计，违反时构建失败并给出规则名。修改项目引用、监听地址、鉴权顺序、更新守卫或压缩包校验后：
+`extract_architecture.py` 读取全部 `.csproj`、`src/` 下的 C# 源码与 `tools/publish-windows.ps1` 中的 `dotnet publish` 命令，生成 `lean/EveProxy/Extracted.lean`（已提交，便于在评审中看到架构变化）。脚本只转录事实，不做判断；找不到的守卫记录为“不存在”。`Conformance.lean` 逐条用 `decide` 检查事实是否符合设计，违反时构建失败并给出规则名。修改项目引用、发布参数、监听地址、鉴权顺序、更新守卫或压缩包校验后：
 
 ```powershell
 python verification/extract_architecture.py          # 重新生成事实
@@ -31,6 +31,7 @@ python verification/extract_architecture.py --check  # CI 用：确认已提交�
 | 设计 | 文件 | 结论 |
 | --- | --- | --- |
 | 工程分层：Core → Gateway / Updater → 桌面壳层 → 测试 | `Architecture/Rules.lean` | 依赖图无环；产品代码不依赖测试；更新器只依赖 Core，永远不会加载它要替换的网关或桌面程序；Core、Gateway 及其全部依赖可在 Linux 运行；只有桌面壳层使用 UI 框架、只有 Gateway 托管 HTTP；产品 NuGet 依赖限于白名单（桌面 `WPF-UI`）；桌面与更新器版本一致 |
+| 发布方式 | `Architecture/Rules.lean`、`Conformance.lean` | 主程序以依赖框架的单文件发布，应用程序主机只在相对路径 `runtime`（由不含分隔符、冒号和 `..` 的路径段组成）中查找 .NET，从不使用系统或 `DOTNET_ROOT` 中的 .NET；更新器以自包含单文件发布，替换 `runtime\` 不影响执行替换的程序；私有运行时位于安装目录之内，安装、回滚或清理其中任何文件都属于安装目录内的操作，因而被下文的 `settings.dpapi` 安全定理覆盖 |
 | 本地 API 信任边界 | `Security/Model.lean` | 所有监听（Kestrel、端口探测、引擎 TOML）都绑定回环；四个 C# 网关在读取请求或写回响应前都先调用 `CheckLocalAccessAsync`；在“本地 Key → 跨源 → 就绪”的检查顺序下，被放行的请求必然携带正确的本地 Key、不来自网页、且服务已就绪，缺少 Key 的调用方无论服务是否就绪都只得到同一个 401；管理 JWT 只发往 `/admin/`，本地 Key 只发往 `/v1/`；引擎 CORS 为空、网页登录被禁用、管理密钥 256 位、本地 Key 192 位 |
 | 更新路径 | `Update/Paths.lean`、`Update/Guards.lean` | `UpdatePackage.Within` 的字符串前缀判断（追加分隔符、忽略大小写）恰好等价于“按路径分段严格位于其内”，并给出不追加分隔符时把 `C:\app2` 误判为位于 `C:\app` 之内的反例；从代码实际执行的判断出发证明：`PrepareAsync` 守卫通过后，更新的任何写入、替换、删除以及运行目录清理都不会触及 `settings.dpapi`；`ValidateInstall` 通过后安装目录与更新会话互不重叠 |
 | 更新包解压 | `Update/Zip.lean` | 通过逐段校验的 ZIP 条目都解压到暂存目录内且名称不变（`..`、盘符、尾随点与空格、分隔符替换均无法逃逸），并给出未校验条目逃逸的反例；Microsoft 文档列出的全部设备名（含 `COM¹²³`、`LPT¹²³`，任意大小写与扩展名）都会被拒绝 |
@@ -76,4 +77,4 @@ dotnet run --project tests/DeepSeekDesktop.E2E -c Release -- --app dist\...\Deep
 
 每次启动都使用临时数据目录与 DPAPI 加密的虚构设置、空闲回环端口、去掉代理变量，以及一个只报告“发现 99.0.0”且拒绝下载的伪造 `gh`，不连接任何上游、不读取用户设置。剪贴板只在传入 `--clipboard`（CI）时写入。失败时截图与 UI 自动化树保存在 `artifacts/e2e/`，CI 失败时作为工作流产物上传。
 
-覆盖：窗口适配屏幕、版本显示、空账号引导、DPAPI 加密落盘、启动时发现新版并跳转、读屏方式切换页面、Key 默认掩码与显示、主题切换与保存、账号校验提示与保存后不显示密码和 device_id、切换通道保留账号、清言开关保存、端口校验与连接提示同步、复制反馈（CI）、最小宽度顶栏不溢出、退出后重开保留设置且不自动启动、关闭到托盘与单实例提示；记住的服务随程序启动、本地 Key / 跨源 / 仅回环监听、探测接口不发对话、停止与手动启动的记忆、退出不算停止、`--tray`、`--start-service` 唤起已运行实例且不改记忆状态、强制结束释放端口；以及每个页面上可交互控件都有无障碍名称。
+覆盖：打包程序只从自身 `runtime\` 加载 .NET 与 WPF、窗口适配屏幕、版本显示、空账号引导、DPAPI 加密落盘、启动时发现新版并跳转、读屏方式切换页面、Key 默认掩码与显示、主题切换与保存、账号校验提示与保存后不显示密码和 device_id、切换通道保留账号、清言开关保存、端口校验与连接提示同步、复制反馈（CI）、最小宽度顶栏不溢出、退出后重开保留设置且不自动启动、关闭到托盘与单实例提示；记住的服务随程序启动、本地 Key / 跨源 / 仅回环监听、探测接口不发对话、停止与手动启动的记忆、退出不算停止、`--tray`、`--start-service` 唤起已运行实例且不改记忆状态、强制结束释放端口；以及每个页面上可交互控件都有无障碍名称。

@@ -1,0 +1,15 @@
+{
+  "version": "10.0.15",
+  "releaseDate": "2026-11-10",
+  "releaseNotes": "https://github.com/dotnet/core/blob/main/release-notes/10.0/10.0.15/10.0.15.md",
+  "archives": [
+    {
+      "url": "https://builds.dotnet.microsoft.com/dotnet/WindowsDesktop/10.0.15/windowsdesktop-runtime-10.0.15-win-x64.zip",
+      "sha512": "d82ee2e70f0c1ee7af3a908a944541993782aa80a3fd2b2e02a3fdf27edc81c0ad946f14a3fe34bae295f1b7a23f5d35a466239726e4457bb200de0344e077c4"
+    },
+    {
+      "url": "https://builds.dotnet.microsoft.com/dotnet/aspnetcore/Runtime/10.0.15/aspnetcore-runtime-10.0.15-win-x64.zip",
+      "sha512": "8f246ab1e2b29eb2fbd6fa58585cc91f2c20c6dacb92aa2759cd49b90cc8901cf040669e8b47f41db22d9bc63efac5a133efed24787342a3bfcade21b87a51c3"
+    }
+  ]
+}

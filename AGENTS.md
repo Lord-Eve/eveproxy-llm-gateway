@@ -7,6 +7,7 @@
 - `src/DeepSeekDesktop`：窗口、托盘、Windows DPAPI/ACL、引擎进程托管。
 - `src/DeepSeekDesktop.Gateway`：清言网页协议、Grok OAuth/Responses 协议及仅监听本机的兼容 API。
 - `verification/`：Lean 4 架构证明（`lean/`，代码事实由 `extract_architecture.py` 从工程文件与源码生成）与 TLA+ 业务模型（`tla/`），由 `run.py` 统一运行。
+- `vendor/runtime-lock.json` 固定发布包 `runtime/` 中私有 .NET 运行时的版本与 SHA-512，`tools/prepare-runtime.ps1` 按其下载和合并；主程序只在此目录查找 .NET，更新器保持自包含。
 - `vendor/engine-lock.json` 固定上游版本与校验和；`vendor/*-source.tar.gz` 是对应完整源码，不要随意移除。
 - `.github/workflows/windows.yml` 执行检查和打包；`release.yml` 由版本 tag 或手动指定既有版本 tag 触发发布。
 - 只在 Git 工作区修改、构建和验证；开发代理不要直接修改已解压的安装目录。新版本通过 GitHub 发布包交付；0.4.0 起用户可在软件中点击下载、替换并重启更新。

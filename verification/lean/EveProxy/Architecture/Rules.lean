@@ -97,7 +97,35 @@ def VersionsAgree (arch : Architecture) : Prop :=
 def ProductsPresent (arch : Architecture) : Prop :=
   ∀ n ∈ [core, gateway, updater, desktop], roleOf arch n = some .product
 
+/-! ### Deployment (tools/publish-windows.ps1) -/
+
+/-- A path segment that Windows keeps as written inside its parent: not empty, not `.` or `..`, and free of
+    separators and of the `:` that starts a drive or a stream name. -/
+def SafeSegment (s : String) : Prop :=
+  s ≠ "" ∧ s ≠ "." ∧ s ≠ ".." ∧ '\\' ∉ s.toList ∧ '/' ∉ s.toList ∧ ':' ∉ s.toList
+
+/-- D1: the release publishes the desktop and the updater, each exactly once. -/
+def DeploymentsCovered (ds : List Deployment) : Prop :=
+  (ds.map (·.project)).Nodup ∧ ∀ n ∈ [desktop, updater], n ∈ ds.map (·.project)
+
+/-- D2: the updater is a single self-contained file. It runs from the update session on the runtime inside
+    it, so replacing the installation's runtime never affects the program doing the replacing. -/
+def UpdaterSelfContained (ds : List Deployment) : Prop :=
+  ∀ d ∈ ds, d.project = updater → d.selfContained = true ∧ d.singleFile = true
+
+/-- D3: the desktop runs only on its private runtime: framework-dependent, and its application host looks
+    nowhere but a folder of safe segments relative to the executable, never at a machine-wide or
+    `DOTNET_ROOT` installation. What the release checks is what users run. -/
+def DesktopPrivateRuntime (ds : List Deployment) : Prop :=
+  ∀ d ∈ ds, d.project = desktop →
+    d.selfContained = false ∧ d.search = [.appRelative] ∧ d.relative ≠ [] ∧ ∀ s ∈ d.relative, SafeSegment s
+
 /-! ### Decidability, so the rules can be checked by `decide` -/
+
+instance (s : String) : Decidable (SafeSegment s) := by unfold SafeSegment; infer_instance
+instance (x : List Deployment) : Decidable (DeploymentsCovered x) := by unfold DeploymentsCovered; infer_instance
+instance (x : List Deployment) : Decidable (UpdaterSelfContained x) := by unfold UpdaterSelfContained; infer_instance
+instance (x : List Deployment) : Decidable (DesktopPrivateRuntime x) := by unfold DesktopPrivateRuntime; infer_instance
 
 instance (x : Architecture) : Decidable (WellFormed x) := by unfold WellFormed; infer_instance
 instance (x : Architecture) : Decidable (Layered x) := by unfold Layered; infer_instance

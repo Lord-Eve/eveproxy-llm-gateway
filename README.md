@@ -56,7 +56,7 @@ Exa MCP 等外部工具统一由接入客户端自身托管和执行；EveProxy 
 
 ## 快速上手
 
-1. 前往 [Releases](https://github.com/Lord-Eve/deepseek-desktop/releases) 下载最新的 `DeepSeekDesktop-{版本}-win-x64.zip`，完整解压到当前用户可写的固定目录，运行 `DeepSeekDesktop.exe`（不要单独移走主程序，同级 `engine/` 目录需保留在原位）。
+1. 前往 [Releases](https://github.com/Lord-Eve/deepseek-desktop/releases) 下载最新的 `DeepSeekDesktop-{版本}-win-x64.zip`，完整解压到当前用户可写的固定目录，运行 `DeepSeekDesktop.exe`（不要单独移走主程序，同级 `engine/` 与 `runtime/` 目录需保留在原位）。
 2. 在左侧`通道与账号`选择要使用的服务通道，点击`+ 添加账号`完成官方浏览器授权或填入凭据。各通道取凭据的具体步骤与上游限制可直接展开界面底部的`凭据获取方式与协议边界`查看。
 3. 点击右上角`启动服务`。状态变为运行中后，点击顶栏的`复制地址`与`复制 Key`填入客户端；也可切到`接入与测试`页先点`探测 /v1/models（不发对话）`，再按需点`发送测试消息`实测真实回复。
 
@@ -115,7 +115,7 @@ DeepSeekDesktop.exe --start-service --tray
 
 ## 从源码构建与验证
 
-在 Windows 11 x64 安装 .NET 10 SDK 与 Python 3.11+（仅本地协议契约检查使用）后，在仓库根目录执行完整检查与自包含打包：
+在 Windows 11 x64 安装 .NET 10 SDK 与 Python 3.11+（仅本地协议契约检查使用）后，在仓库根目录执行完整检查与打包：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\publish-windows.ps1
