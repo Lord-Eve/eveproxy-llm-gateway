@@ -71,7 +71,7 @@ jobs:
       - uses: actions/setup-dotnet@v6
         if: steps.release-state.outputs.complete != 'true'
         with:
-          dotnet-version: 8.0.x
+          dotnet-version: 10.0.x
       - uses: actions/setup-python@v7
         if: steps.release-state.outputs.complete != 'true'
         with:

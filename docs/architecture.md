@@ -3,7 +3,7 @@
 ## 模块与数据流
 
 ```text
-EveProxy 桌面壳层 (WPF / .NET 8 / WPF-UI)
+EveProxy 桌面壳层 (WPF / .NET 10 / WPF-UI)
   │
   ├─ %LOCALAPPDATA%\DeepSeekDesktop\settings.dpapi (当前用户 DPAPI + 私有 ACL)
   │

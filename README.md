@@ -115,7 +115,7 @@ DeepSeekDesktop.exe --start-service --tray
 
 ## 从源码构建与验证
 
-在 Windows 11 x64 安装 .NET 8 SDK 与 Python 3.11+（仅本地协议契约检查使用）后，在仓库根目录执行完整检查与自包含打包：
+在 Windows 11 x64 安装 .NET 10 SDK 与 Python 3.11+（仅本地协议契约检查使用）后，在仓库根目录执行完整检查与自包含打包：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\publish-windows.ps1

@@ -134,7 +134,7 @@ try
     {
         string repo = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../"));
         string configuration = new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name;
-        string helperBin = Path.Combine(repo, "src/DeepSeekDesktop.Updater/bin", configuration, "net8.0-windows");
+        string helperBin = Path.Combine(repo, "src/DeepSeekDesktop.Updater/bin", configuration, "net10.0-windows");
         foreach (string file in Directory.EnumerateFiles(helperBin)) File.Copy(file, Path.Combine(liveSession, Path.GetFileName(file)));
     }
     string liveStage = Path.Combine(liveSession, "staged"); Directory.CreateDirectory(liveStage);

@@ -2,7 +2,7 @@
 
 ## 范围与结构
 
-- 项目是 Win11 x64 的非官方桌面客户端，原生 WPF/.NET 8 界面；DeepSeek 使用固定版本 Rust 引擎，清言与 Grok 使用独立 C# 网关。
+- 项目是 Win11 x64 的非官方桌面客户端，原生 WPF/.NET 10 界面；DeepSeek 使用固定版本 Rust 引擎，清言与 Grok 使用独立 C# 网关。
 - `src/DeepSeekDesktop.Core`：设置校验、TOML 配置、内部 JWT、日志脱敏；可在 Linux 执行回归。
 - `src/DeepSeekDesktop`：窗口、托盘、Windows DPAPI/ACL、引擎进程托管。
 - `src/DeepSeekDesktop.Gateway`：清言网页协议、Grok OAuth/Responses 协议及仅监听本机的兼容 API。
