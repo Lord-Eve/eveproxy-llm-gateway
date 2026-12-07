@@ -50,7 +50,7 @@ jobs:
           path: artifacts/e2e/
       - uses: actions/upload-artifact@v7
         with:
-          name: DeepSeekDesktop-win-x64
+          name: EveProxy-win-x64
           if-no-files-found: error
           retention-days: 1
           path: |

@@ -1,7 +1,7 @@
 --------------------------- MODULE QingyanScheduler ---------------------------
 (***************************************************************************)
 (* Request scheduling and web-conversation reuse in the Qingyan gateway,   *)
-(* QingyanGateway.HandleAsync (src/DeepSeekDesktop.Gateway).               *)
+(* QingyanGateway.HandleAsync (src/EveProxy.Gateway).               *)
 (*                                                                         *)
 (* Requests run concurrently. One step of a request is the code between    *)
 (* two awaits; the gateway-wide `gate` makes each scheduling attempt       *)

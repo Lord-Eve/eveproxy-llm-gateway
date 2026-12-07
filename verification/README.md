@@ -1,6 +1,6 @@
 # 形式化验证
 
-本目录用 **Lean 4** 证明架构设计的关键性质，用 **TLA+**（TLC 模型检查）穷举检查业务流程的并发与失败路径。用户界面与交互由 `tests/DeepSeekDesktop.E2E` 的端到端检查覆盖（见文末）。
+本目录用 **Lean 4** 证明架构设计的关键性质，用 **TLA+**（TLC 模型检查）穷举检查业务流程的并发与失败路径。用户界面与交互由 `tests/EveProxy.E2E` 的端到端检查覆盖（见文末）。
 
 ## 运行
 
@@ -69,11 +69,11 @@ python verification/extract_architecture.py --check  # CI 用：确认已提交�
 
 ## 端到端界面检查
 
-`tests/DeepSeekDesktop.E2E` 只在 Windows 运行，通过 UI Automation 驱动真实的 `DeepSeekDesktop.exe`，按用户与读屏软件的方式操作。打包脚本在压缩前直接检查待发布的程序目录，并确认检查前后目录内容不变。
+`tests/EveProxy.E2E` 只在 Windows 运行，通过 UI Automation 驱动真实的 `EveProxy.exe`，按用户与读屏软件的方式操作。打包脚本在压缩前直接检查待发布的程序目录，并确认检查前后目录内容不变。
 
 ```powershell
-dotnet run --project tests/DeepSeekDesktop.E2E -c Release                                  # 驱动编译输出
-dotnet run --project tests/DeepSeekDesktop.E2E -c Release -- --app dist\...\DeepSeekDesktop.exe
+dotnet run --project tests/EveProxy.E2E -c Release                                  # 驱动编译输出
+dotnet run --project tests/EveProxy.E2E -c Release -- --app dist\...\EveProxy.exe
 ```
 
 每次启动都使用临时数据目录与 DPAPI 加密的虚构设置、空闲回环端口、去掉代理变量，以及一个只报告“发现 99.0.0”且拒绝下载的伪造 `gh`，不连接任何上游、不读取用户设置。剪贴板只在传入 `--clipboard`（CI）时写入。失败时截图与 UI 自动化树保存在 `artifacts/e2e/`，CI 失败时作为工作流产物上传。

@@ -1,0 +1,39 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:local="clr-namespace:EveProxy">
+  <!-- Motion tokens (docs/work-orders/eveproxy-visual-redesign-v2.md §5.1 and §8).
+       One-shot transitions use the Dur.* and Ease.* pairs; loops register with MotionHost so they pause when nobody can see them. -->
+
+  <!-- Transitions -->
+  <Duration x:Key="Dur.Micro">0:0:0.12</Duration>
+  <Duration x:Key="Dur.Button">0:0:0.16</Duration>
+  <Duration x:Key="Dur.Card">0:0:0.28</Duration>
+  <Duration x:Key="Dur.Card.Exit">0:0:0.2</Duration>
+  <Duration x:Key="Dur.Reveal">0:0:0.8</Duration>
+
+  <!-- KeySpline for key frames; the matching EaseFn.* is the same curve for From/To animations. -->
+  <KeySpline x:Key="Ease.Enter">0.05,0.7,0.1,1</KeySpline>
+  <KeySpline x:Key="Ease.Standard">0.2,0,0,1</KeySpline>
+  <KeySpline x:Key="Ease.Exit">0.3,0,1,1</KeySpline>
+  <SineEase x:Key="Ease.Float" EasingMode="EaseInOut" />
+  <local:SplineEase x:Key="EaseFn.Enter" Spline="0.05,0.7,0.1,1" />
+  <local:SplineEase x:Key="EaseFn.Standard" Spline="0.2,0,0,1" />
+  <local:SplineEase x:Key="EaseFn.Exit" Spline="0.3,0,1,1" />
+
+  <!-- Loops and one-off effects (§8) -->
+  <Duration x:Key="Dur.SilkA">0:0:40</Duration>
+  <Duration x:Key="Dur.SilkB">0:0:56</Duration>
+  <Duration x:Key="Dur.Breathe">0:0:3</Duration>
+  <Duration x:Key="Dur.Breathe.Booting">0:0:0.9</Duration>
+  <Duration x:Key="Dur.Ring.Running">0:1:0</Duration>
+  <Duration x:Key="Dur.Ring.Booting">0:0:6</Duration>
+  <Duration x:Key="Dur.Scope">0:0:1.8</Duration>
+  <Duration x:Key="Dur.Blink">0:0:1.4</Duration>
+  <Duration x:Key="Dur.Pulse.Rise">0:0:1.1</Duration>
+  <Duration x:Key="Dur.Pulse.Batch">0:0:1.7</Duration>
+  <Duration x:Key="Dur.LongPress">0:0:0.6</Duration>
+  <Duration x:Key="Dur.PressRing">0:0:0.65</Duration>
+  <Duration x:Key="Dur.Shake">0:0:0.3</Duration>
+  <Duration x:Key="Dur.Toast.Dwell">0:0:2.4</Duration>
+  <Duration x:Key="Dur.CopyFeedback">0:0:1.3</Duration>
+</ResourceDictionary>

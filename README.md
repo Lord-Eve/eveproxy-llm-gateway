@@ -56,7 +56,7 @@ Exa MCP 等外部工具统一由接入客户端自身托管和执行；EveProxy 
 
 ## 快速上手
 
-1. 前往 [Releases](https://github.com/Lord-Eve/eveproxy-llm-gateway/releases) 下载最新的 `DeepSeekDesktop-{版本}-win-x64.zip`，完整解压到当前用户可写的固定目录，运行 `DeepSeekDesktop.exe`（不要单独移走主程序，同级 `engine/` 与 `runtime/` 目录需保留在原位）。
+1. 前往 [Releases](https://github.com/Lord-Eve/eveproxy-llm-gateway/releases) 下载最新的 `EveProxy-{版本}-win-x64.zip`，完整解压到当前用户可写的固定目录，运行 `EveProxy.exe`（不要单独移走主程序，同级 `engine/` 与 `runtime/` 目录需保留在原位）。
 2. 在左侧`通道与账号`选择要使用的服务通道，点击`+ 添加账号`完成官方浏览器授权或填入凭据。各通道取凭据的具体步骤与上游限制可直接展开界面底部的`凭据获取方式与协议边界`查看。
 3. 点击右上角`启动服务`。状态变为运行中后，点击顶栏的`复制地址`与`复制 Key`填入客户端；也可切到`接入与测试`页先点`探测 /v1/models（不发对话）`，再按需点`发送测试消息`实测真实回复。
 
@@ -97,16 +97,16 @@ Invoke-RestMethod 'http://127.0.0.1:22217/v1/chat/completions' `
 | `--tray` | 启动时不弹出主窗口，仅驻留系统托盘；若实例已在运行则静默退出。 |
 
 ```powershell
-DeepSeekDesktop.exe --start-service --tray
+EveProxy.exe --start-service --tray
 ```
 
 开机瞬间系统网络可能尚未就绪，脚本可等待网络连通后再启动，或在首次失败后再次执行 `--start-service` 让运行中的实例重试一次。新进程的退出码不代表本地服务状态，脚本判断就绪请以 `http://127.0.0.1:22217/v1/models`（或所改端口）是否正常响应为准。
 
-软件内更新位于`设置与更新` → `版本更新与本机数据`（0.4.0 及以上版本可用）。程序通过本机已登录的 GitHub CLI（`gh`）检查新版。发布页除完整压缩包外，还提供程序、运行时、引擎三个组件包和一份列出每个文件 SHA-256 的更新清单：程序先下载清单，比对本机 `runtime/` 与 `engine/` 中的文件，只下载有变化的组件（平时只有约 9 MB 的程序包；升级 .NET 补丁时另需约 83 MB 的运行时包，升级引擎时另需约 12 MB 的引擎包），逐文件校验后退出主进程，由独立的 `DeepSeekDesktop.Updater.exe` 替换文件并重新启动，失败时自动尝试回滚备份。安装运行时组件时，旧运行时中新运行时没有的文件会在替换阶段一并删除（同样先备份，失败时随回滚恢复），新版因此只会在新的运行时上启动和确认。发布页缺少组件包时，退回下载完整压缩包与 `.sha256` 校验文件。从 1.0.3 及更早版本更新时仍会下载一次完整压缩包，此后改为按组件更新。若在 Clash TUN 等透明代理下遇到下载停在 0%，可在`设置与更新`填入本地 HTTP 代理端口（例如 `http://127.0.0.1:7897`）后重试。底层可执行文件名与数据目录保持向后兼容，旧版直接点击软件内更新即可保留全部加密账号。
+软件内更新位于`设置与更新` → `版本更新与本机数据`（0.4.0 及以上版本可用）。程序通过本机已登录的 GitHub CLI（`gh`）检查新版。发布页除完整压缩包外，还提供程序、运行时、引擎三个组件包和一份列出每个文件 SHA-256 的更新清单：程序先下载清单，比对本机 `runtime/` 与 `engine/` 中的文件，只下载有变化的组件（平时只有约 9 MB 的程序包；升级 .NET 补丁时另需约 83 MB 的运行时包，升级引擎时另需约 12 MB 的引擎包），逐文件校验后退出主进程，由独立的 `EveProxy.Updater.exe` 替换文件并重新启动，失败时自动尝试回滚备份。安装运行时组件时，旧运行时中新运行时没有的文件会在替换阶段一并删除（同样先备份，失败时随回滚恢复），新版因此只会在新的运行时上启动和确认。发布页缺少组件包时，退回下载完整压缩包与 `.sha256` 校验文件。从 1.0.3 及更早版本更新时仍会下载一次完整压缩包，此后改为按组件更新。若在 Clash TUN 等透明代理下遇到下载停在 0%，可在`设置与更新`填入本地 HTTP 代理端口（例如 `http://127.0.0.1:7897`）后重试。程序、发布包和数据目录自 1.3.0 起统一使用 EveProxy 名称（数据目录自 1.2.3 起）：1.2.2 及更早版本在软件内先更新到 1.2.3 过渡版，再从过渡版更新到最新版，全程保留全部加密账号；更新后软件目录中的 `DeepSeekDesktop.exe` 会换成 `EveProxy.exe`，需要把自己的快捷方式和开机启动脚本改指向新文件名。
 
 ## 凭据安全与本地存储边界
 
-- 默认数据目录为 `%LOCALAPPDATA%\EveProxy`（1.2.2 及更早版本使用 `%LOCALAPPDATA%\DeepSeekDesktop`，升级后首次正常启动时整体移动过去，账号无需重新登录），目录关闭权限继承，仅授予当前 Windows 用户访问权限。需要多开隔离测试时，可在启动前设置环境变量 `DEEPSEEK_DESKTOP_DATA_DIR` 指向独立路径。
+- 默认数据目录为 `%LOCALAPPDATA%\EveProxy`（1.2.2 及更早版本使用 `%LOCALAPPDATA%\DeepSeekDesktop`，1.2.3 起在首次正常启动时整体移动过去，账号无需重新登录），目录关闭权限继承，仅授予当前 Windows 用户访问权限。需要多开隔离测试时，可在启动前设置环境变量 `EVEPROXY_DATA_DIR`（旧名 `DEEPSEEK_DESKTOP_DATA_DIR` 仍然有效）指向独立路径。
 - 全部账号凭据、本地 API Key 与设置保存在 `settings.dpapi` 中，使用当前 Windows 用户的 DPAPI 加密，不含硬编码密钥；配置文件损坏或无法解密时直接报错退出，不会静默清空已有账号。
 - 不读取 `~/.deepai-code`、Cherry Studio、Grok CLI 或浏览器配置目录中的凭据，不捆绑自动签到、批量注册或设备指纹伪造逻辑。
 - 本地 API 仅绑定 `127.0.0.1`，客户端调用 Key 与读取 Rust 引擎状态的一次性内部管理凭据分离，并锁死上游引擎自带的网页控制台入口。
@@ -124,15 +124,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\publish-windows.ps1
 日常开发可按模块单独运行回归检查（全部使用虚构凭据、临时目录与本地模拟上游，不连接真实账号、不消耗额度）：
 
 ```powershell
-dotnet run --project tests/DeepSeekDesktop.Checks -c Release
-dotnet run --project tests/DeepSeekDesktop.WindowsChecks -c Release
-dotnet run --project tests/DeepSeekDesktop.GatewayChecks -c Release
-dotnet run --project tests/DeepSeekDesktop.GrokChecks -c Release
-dotnet run --project tests/DeepSeekDesktop.BuddyChecks -c Release
-dotnet run --project tests/DeepSeekDesktop.DeepAiChecks -c Release
-dotnet run --project tests/DeepSeekDesktop.UiChecks -c Release
-dotnet run --project tests/DeepSeekDesktop.UpdateChecks -c Release
-dotnet run --project tests/DeepSeekDesktop.E2E -c Release
+dotnet run --project tests/EveProxy.Checks -c Release
+dotnet run --project tests/EveProxy.WindowsChecks -c Release
+dotnet run --project tests/EveProxy.GatewayChecks -c Release
+dotnet run --project tests/EveProxy.GrokChecks -c Release
+dotnet run --project tests/EveProxy.BuddyChecks -c Release
+dotnet run --project tests/EveProxy.DeepAiChecks -c Release
+dotnet run --project tests/EveProxy.UiChecks -c Release
+dotnet run --project tests/EveProxy.UpdateChecks -c Release
+dotnet run --project tests/EveProxy.E2E -c Release
 ```
 
 形式化验证（Lean 证明架构设计，TLA+ 模型检查服务启停、软件内更新与清言调度；需要 Python 与 Java 11+，Lean 由 elan 或脚本按固定版本获取），详见 [形式化验证](verification/README.md)：
@@ -144,7 +144,7 @@ python verification/run.py
 DeepSeek 固定引擎契约检查：
 
 ```powershell
-dotnet run --project tests/DeepSeekDesktop.Checks -c Release -- --fixture fixture.toml
+dotnet run --project tests/EveProxy.Checks -c Release -- --fixture fixture.toml
 python tests/engine_contract.py --engine engine/ds-free-api.exe --config fixture.toml
 ```
 

@@ -2,7 +2,7 @@
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $repoRoot = Split-Path $PSScriptRoot -Parent
-# Assembles the private .NET runtime that DeepSeekDesktop.exe loads from runtime\ (AppHostRelativeDotNet):
+# Assembles the private .NET runtime that EveProxy.exe loads from runtime\ (AppHostRelativeDotNet):
 # the official Windows Desktop and ASP.NET Core runtime archives pinned in vendor/runtime-lock.json,
 # merged into one .NET installation layout under artifacts/runtime.
 $lock = Get-Content (Join-Path $repoRoot 'vendor/runtime-lock.json') -Raw | ConvertFrom-Json

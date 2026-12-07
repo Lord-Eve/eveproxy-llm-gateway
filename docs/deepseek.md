@@ -2,7 +2,7 @@
 
 ## 目录要求与添加账号
 
-DeepSeek 通道由桌面端通过 Windows Job Object 托管固定版本的 Rust 引擎 `ds-free-api v0.5.1`，每次启动前校验 `engine/ds-free-api.exe` 的 SHA-256。解压发布包后请保持目录完整，不要单独把 `DeepSeekDesktop.exe` 移出原目录。
+DeepSeek 通道由桌面端通过 Windows Job Object 托管固定版本的 Rust 引擎 `ds-free-api v0.5.1`，每次启动前校验 `engine/ds-free-api.exe` 的 SHA-256。解压发布包后请保持目录完整，不要单独把 `EveProxy.exe` 移出原目录。
 
 1. 停止本地服务，在`通道与账号`左侧选择 `DeepSeek`，点击`+ 添加账号`。
 2. 填写账号名称、登录邮箱或不含 `+86` 的 11 位中国大陆手机号、登录密码，以及该账号对应的真实 `device_id`，点击`保存账号`。

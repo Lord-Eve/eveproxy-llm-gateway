@@ -192,8 +192,8 @@ theorem prefixes_comparable {β : Type} :
     · exact Or.inl ⟨v, rfl⟩
     · exact Or.inr ⟨v, rfl⟩
 
-/-- Fixed entries of the per-user data directory (`%LOCALAPPDATA%\DeepSeekDesktop` or
-    `DEEPSEEK_DESKTOP_DATA_DIR`): `settings.dpapi`, `updates\<session>`, `runtime\<id>`. -/
+/-- Fixed entries of the per-user data directory (`%LOCALAPPDATA%\EveProxy` or
+    `EVEPROXY_DATA_DIR`): `settings.dpapi`, `updates\<session>`, `runtime\<id>`. -/
 structure Layout (α : Type) where
   install : Path α
   dataRoot : Path α

@@ -51,6 +51,6 @@ Chat Completions 的正文与思考可以实时输出，工具调用完整收齐
 
 协议参考 [iJetLi/deepseek-harness-codearts](https://gitee.com/iJetLi/deepseek-harness-codearts)，固定提交 `6fa74723d42ff605d1de349589c21a1ac4eb7ba2`，MIT。参考浏览器授权、令牌刷新、模型目录和 Chat Completions 协议，未引入其运行时和活动功能。版权与许可证见根目录 `THIRD-PARTY-NOTICES.md`。
 
-`dotnet run --project tests/DeepSeekDesktop.BuddyChecks -c Release` 使用模拟 HTTP 响应与本地 API 检查，不读取真实账号、不领取积分、不消耗真实额度。核心检查、Windows DPAPI 检查和 WPF 检查覆盖新增设置与界面。
+`dotnet run --project tests/EveProxy.BuddyChecks -c Release` 使用模拟 HTTP 响应与本地 API 检查，不读取真实账号、不领取积分、不消耗真实额度。核心检查、Windows DPAPI 检查和 WPF 检查覆盖新增设置与界面。
 
 真实网页登录、验证码、账号资格、目标模型权限、实际积分扣减及客户端人工验收仍需用户在本机登录后确认；模拟协议通过不表示这些项目已经完成。
