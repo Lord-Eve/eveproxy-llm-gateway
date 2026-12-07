@@ -3,10 +3,12 @@ using System.Text.Json;
 namespace DeepSeekDesktop.Core;
 
 // Split: the release also publishes its manifest and one package per component (UpdateManifest), with their sizes.
-public sealed record DesktopRelease(Version Version, string PageUrl, long PackageSize = 0, IReadOnlyDictionary<string, long>? ComponentSizes = null)
+// Product: the names the release's packages carry (UpdateProduct); null means this build's own.
+public sealed record DesktopRelease(Version Version, string PageUrl, long PackageSize = 0, IReadOnlyDictionary<string, long>? ComponentSizes = null, UpdateProduct? Product = null)
 {
-    public string PackageName => $"DeepSeekDesktop-{Version}-win-x64.zip";
-    public string ManifestName => UpdateManifest.FileName(Version);
+    public UpdateProduct Names => Product ?? UpdateProduct.Current;
+    public string PackageName => Names.Package(Version) + ".zip";
+    public string ManifestName => UpdateManifest.FileName(Version, Names);
     public bool Split => ComponentSizes != null;
 }
 
@@ -39,7 +41,11 @@ public static class UpdateFeed
     public const string Repository = "Lord-Eve/eveproxy-llm-gateway";
     public const string ReleasesUrl = "https://github.com/" + Repository + "/releases";
 
-    public static DesktopRelease Latest(string json)
+    public static DesktopRelease Latest(string json) => Latest(json, UpdateProduct.Known);
+
+    // The newest release carrying the Windows package under one of `products`' names (the first that matches).
+    // Builds up to 1.2.2 behave as Latest(json, [UpdateProduct.Legacy]): they never see an EveProxy-only release.
+    public static DesktopRelease Latest(string json, IReadOnlyList<UpdateProduct> products)
     {
         using var document = JsonDocument.Parse(json);
         if (document.RootElement.ValueKind != JsonValueKind.Array)
@@ -66,20 +72,25 @@ public static class UpdateFeed
                 !(asset.TryGetProperty("state", out var state) && state.ValueKind == JsonValueKind.String && state.GetString() != "uploaded");
             JsonElement Asset(string wanted) => assets.EnumerateArray().FirstOrDefault(a => a.ValueKind == JsonValueKind.Object &&
                 a.TryGetProperty("name", out var name) && name.ValueKind == JsonValueKind.String && name.GetString() == wanted && Usable(a));
-            var package = Asset($"DeepSeekDesktop-{version}-win-x64.zip");
-            if (package.ValueKind != JsonValueKind.Object)
+            UpdateProduct? product = null; JsonElement package = default;
+            foreach (var candidate in products)
+            {
+                package = Asset(candidate.Package(version) + ".zip");
+                if (package.ValueKind == JsonValueKind.Object) { product = candidate; break; }
+            }
+            if (product == null)
                 continue;
             // Split updates need the manifest and every component package; otherwise the full package is used.
             Dictionary<string, long>? components = new();
             foreach (string component in UpdateManifest.Names)
             {
-                var asset = Asset(UpdateManifest.PackageName(version, component));
+                var asset = Asset(UpdateManifest.PackageName(version, component, product));
                 if (asset.ValueKind != JsonValueKind.Object) { components = null; break; }
                 components[component] = Size(asset);
             }
-            if (Asset(UpdateManifest.FileName(version)).ValueKind != JsonValueKind.Object) components = null;
+            if (Asset(UpdateManifest.FileName(version, product)).ValueKind != JsonValueKind.Object) components = null;
             if (latest == null || version > latest.Version)
-                latest = new DesktopRelease(version, $"{ReleasesUrl}/tag/v{version}", Size(package), components);
+                latest = new DesktopRelease(version, $"{ReleasesUrl}/tag/v{version}", Size(package), components, product);
         }
         return latest ?? throw new InvalidDataException("暂未找到可下载的 Windows 版本，请前往下载页查看。");
     }

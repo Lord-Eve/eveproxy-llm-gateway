@@ -118,6 +118,29 @@ Check(UpdateFeed.Latest("[" + SplitRelease("1.0.0")[1..^1] + "," + Interrupted("
 var plan = DownloadWatch.Report(512 * 1024, 1024 * 1024, "程序", "运行时与引擎未变化，无需下载；");
 Check(plan.Message.StartsWith("正在下载程序：0.5 / 1.0 MB（50%）", StringComparison.Ordinal) && plan.Message.Contains("运行时与引擎未变化，无需下载；完成后"), "Split download progress must name what is downloaded and what is not.");
 
+// Rename bridge: builds up to 1.2.2 recognize only legacy-named packages, so the last legacy-named release is the newest
+// version they are offered, however far EveProxy-named releases have gone; the bridge recognizes both and goes on.
+string NamedRelease(string version, UpdateProduct product) => JsonSerializer.Serialize(new
+{
+    tag_name = "v" + version, draft = false,
+    assets = new[] { product.Package(new Version(version)) + ".zip", UpdateManifest.FileName(new Version(version), product) }
+        .Concat(UpdateManifest.Names.Select(n => UpdateManifest.PackageName(new Version(version), n, product)))
+        .Select((n, i) => new { name = n, size = 1000 + i }).ToArray()
+});
+string renamedFeed = "[" + string.Join(',', NamedRelease("100.0.0", UpdateProduct.EveProxy), NamedRelease("1.3.0", UpdateProduct.EveProxy),
+    NamedRelease("1.2.3", UpdateProduct.Legacy), NamedRelease("1.2.2", UpdateProduct.Legacy)) + "]";
+var legacyView = UpdateFeed.Latest(renamedFeed, [UpdateProduct.Legacy]);
+Check(legacyView.Version == new Version(1, 2, 3) && legacyView.Names == UpdateProduct.Legacy && legacyView.Split && legacyView.PackageName == "DeepSeekDesktop-1.2.3-win-x64.zip",
+    "A build that knows only the legacy names must be offered the last legacy-named release, not a newer EveProxy release.");
+var bridgeView = UpdateFeed.Latest(renamedFeed);
+Check(bridgeView.Version == new Version(100, 0, 0) && bridgeView.Names == UpdateProduct.EveProxy && bridgeView.Split &&
+      bridgeView.PackageName == "EveProxy-100.0.0-win-x64.zip" && bridgeView.ManifestName == "EveProxy-100.0.0-win-x64.manifest.json" &&
+      bridgeView.ComponentSizes!["app"] == 1002,
+    "The bridge must offer the newest EveProxy-named release with its own package names.");
+Check(UpdateFeed.Latest("[" + NamedRelease("1.2.3", UpdateProduct.Legacy) + "]").Names == UpdateProduct.Legacy, "Legacy-named releases must stay recognizable.");
+Check(UpdateProduct.Known.Contains(UpdateProduct.Current) && UpdateProduct.Known[0] == UpdateProduct.EveProxy && UpdateProduct.EveProxy.Updater == "EveProxy.Updater.exe",
+    "This build's names must be among those it recognizes, EveProxy first.");
+
 string splitRoot = Path.Combine(Path.GetTempPath(), "eveproxy-split-checks-" + Guid.NewGuid().ToString("N"));
 try
 {
@@ -255,6 +278,34 @@ try
     FullPackage(true);
     UpdatePackage.ExtractVerified(full, full + ".sha256", version, Path.Combine(splitRoot, "full-b"));
     Check(noRuntime && File.Exists(Path.Combine(splitRoot, "full-b", "runtime", "host", "fxr", "10.0.16", "hostfxr.dll")), "A full package without the private runtime must be rejected.");
+
+    // An EveProxy-named release: its manifest and packages carry EveProxy names and programs, and the legacy ones are refused.
+    var eve = UpdateProduct.EveProxy;
+    var eveFiles = files.Where(f => !f.Key.StartsWith("DeepSeekDesktop", StringComparison.Ordinal)).ToDictionary(f => f.Key, f => f.Value);
+    eveFiles["EveProxy.exe"] = "app-1.1.0"; eveFiles["EveProxy.Updater.exe"] = "updater-1.1.0";
+    var eveManifest = UpdateManifest.Parse(ManifestJson(eveFiles), version, eve);
+    bool RejectedAs(string json, UpdateProduct product) { try { UpdateManifest.Parse(json, version, product); return false; } catch (InvalidDataException) { return true; } }
+    Check(eveManifest["app"].Files.ContainsKey("EveProxy.exe") && RejectedAs(ManifestJson(eveFiles), UpdateProduct.Legacy) && RejectedAs(ManifestJson(files), eve),
+        "A manifest must hold the programs under the names of the release it belongs to.");
+    string EvePackage(string component, string prefix)
+    {
+        string zip = Path.Combine(splitRoot, Guid.NewGuid().ToString("N") + ".zip");
+        using var archive = System.IO.Compression.ZipFile.Open(zip, System.IO.Compression.ZipArchiveMode.Create);
+        foreach (var (relative, text) in eveFiles.Where(f => UpdateManifest.ComponentOf(f.Key) == component))
+            using (var writer = new StreamWriter(archive.CreateEntry(prefix + "/" + relative).Open())) writer.Write(text);
+        return zip;
+    }
+    string eveStaged = Path.Combine(splitRoot, "eve", "staged");
+    UpdatePackage.ExtractComponent(EvePackage("app", "EveProxy-1.1.0-win-x64"), version, eveManifest["app"], eveStaged, eve);
+    bool wrongPrefix = false;
+    try { UpdatePackage.ExtractComponent(EvePackage("engine", "DeepSeekDesktop-1.1.0-win-x64"), version, eveManifest["engine"], eveStaged, eve); } catch (InvalidDataException) { wrongPrefix = true; }
+    Check(File.ReadAllText(Path.Combine(eveStaged, "EveProxy.exe")) == "app-1.1.0" && wrongPrefix, "EveProxy packages must extract under their own folder name and refuse another.");
+    string eveInstall = Path.Combine(splitRoot, "eve-install"), emptyInstall = Path.Combine(splitRoot, "empty-install");
+    Directory.CreateDirectory(eveInstall); Directory.CreateDirectory(emptyInstall); File.WriteAllText(Path.Combine(eveInstall, "EveProxy.exe"), "app");
+    UpdatePackage.ValidateInstall(eveInstall, Path.Combine(splitRoot, "eve-session"));
+    bool emptyRejected = false;
+    try { UpdatePackage.ValidateInstall(emptyInstall, Path.Combine(splitRoot, "eve-session")); } catch (IOException) { emptyRejected = true; }
+    Check(emptyRejected, "An installation must hold the program under a known name to be updated.");
 }
 finally { if (Directory.Exists(splitRoot)) Directory.Delete(splitRoot, true); }
 var migrated = JsonSerializer.Deserialize<Settings>("""{"Port":22217,"ApiKey":"sk-local-previous-0123456789012345","Accounts":[{"Login":"old@example.test","Password":"old-password","DeviceId":"old-device"}]}""")!;

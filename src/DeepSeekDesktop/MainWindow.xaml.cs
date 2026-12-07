@@ -526,7 +526,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private async void CopyUrl_Click(object sender, RoutedEventArgs e) => await CopyAsync(settings.BaseUrl, "API 地址已复制。", CopyUrlButton);
     private async void CopyKey_Click(object sender, RoutedEventArgs e) => await CopyAsync(settings.ApiKey, "API Key 已复制，请粘贴到客户端的 Key 设置中。", CopyKeyButton);
     private async void CopySnippet_Click(object sender, RoutedEventArgs e) => await CopyAsync(SnippetBox.Text, "终端自检命令已复制。", CopySnippetButton);
-    private async void CopyCli_Click(object sender, RoutedEventArgs e) => await CopyAsync("DeepSeekDesktop.exe --start-service --tray", "静默启动参数已复制。", CopyCliButton);
+    // Shown and copied under this build's executable name.
+    public static string SilentStartCommand => UpdatePackage.Executable + " --start-service --tray";
+    private async void CopyCli_Click(object sender, RoutedEventArgs e) => await CopyAsync(SilentStartCommand, "静默启动参数已复制。", CopyCliButton);
     private async void CopyLogs_Click(object sender, RoutedEventArgs e) => await CopyAsync(LogsBox.Text, "日志已复制；对外分享前请检查是否含个人信息。", CopyLogsButton);
 
     private void LogFilter_TextChanged(object sender, TextChangedEventArgs e) => RenderLogHistory(scrollToEnd: true);

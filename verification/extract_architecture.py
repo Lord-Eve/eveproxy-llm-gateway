@@ -413,7 +413,9 @@ def update_guards() -> dict:
         "withinIgnoresCase": has(r"StringComparison\.OrdinalIgnoreCase", within),
         "rejectsRoot": has(r"Path\.GetPathRoot\(target\) == Path\.TrimEndingDirectorySeparator\(target\)", condition),
         "rejectsGit": has(r'Directory\.Exists\(Path\.Combine\(target, "\.git"\)\)', condition) and has(r'File\.Exists\(Path\.Combine\(target, "\.git"\)\)', condition),
-        "requiresExecutable": has(r"!File\.Exists\(Path\.Combine\(target, Executable\)\)", condition),
+        # The program under one of the release names this build knows (UpdateProduct.Known), or a single fixed name.
+        "requiresExecutable": has(r"!File\.Exists\(Path\.Combine\(target, Executable\)\)", condition)
+                              or has(r"!UpdateProduct\.Known\.Any\(p => File\.Exists\(Path\.Combine\(target, p\.Executable\)\)\)", condition),
         "rejectsSame": has(r"target\.Equals\(session, StringComparison\.OrdinalIgnoreCase\)", condition),
         "rejectsTargetInSession": has(r"\bWithin\(target, session\)", condition),
         "rejectsSessionInTarget": has(r"\bWithin\(session, target\)", condition),
@@ -461,7 +463,7 @@ def zip_rules() -> dict:
     # each component package (ReadEntries), and the manifest paths that are read from the installation.
     routed = (
         "CheckRelative(relative);" in entries
-        and all("var files = ReadEntries(archive, version);" in squash(member_body(package, rf"\bvoid {m}\(", m))
+        and all(re.search(r"var files = ReadEntries\(archive, version(, [^;]*)?\);", squash(member_body(package, rf"\bvoid {m}\(", m)))
                 for m in ("ExtractVerified", "ExtractComponent"))
         and "UpdatePackage.CheckRelative(file.Name);" in manifest
     )

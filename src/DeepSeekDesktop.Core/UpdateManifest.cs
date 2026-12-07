@@ -9,7 +9,7 @@ public sealed record UpdateComponent(string Name, IReadOnlyDictionary<string, st
 // A release's three separately downloadable components. The app component (executable, updater, documents and
 // corresponding source) changes with every release; the private .NET runtime and the engine change only when
 // their pinned versions do, so an update downloads them only when the installed files differ from the release.
-// Published as DeepSeekDesktop-{version}-win-x64.manifest.json next to one package per component.
+// Published as {product}-{version}-win-x64.manifest.json next to one package per component (UpdateProduct).
 public sealed class UpdateManifest
 {
     public const string App = "app", Runtime = "runtime", Engine = "engine";
@@ -21,8 +21,8 @@ public sealed class UpdateManifest
     public IReadOnlyList<UpdateComponent> Components { get; }
     public UpdateComponent this[string name] => Components.First(c => c.Name == name);
 
-    public static string FileName(Version version) => $"DeepSeekDesktop-{version}-win-x64.manifest.json";
-    public static string PackageName(Version version, string component) => $"DeepSeekDesktop-{version}-win-x64-{component}.zip";
+    public static string FileName(Version version, UpdateProduct? product = null) => (product ?? UpdateProduct.Current).Package(version) + ".manifest.json";
+    public static string PackageName(Version version, string component, UpdateProduct? product = null) => (product ?? UpdateProduct.Current).Package(version) + $"-{component}.zip";
 
     // Components partition the package: runtime\ is the private runtime; engine\, engine-lock.json and the
     // engine's corresponding source archive are the pinned engine; every other file belongs to the app.
@@ -35,8 +35,9 @@ public sealed class UpdateManifest
 
     public static string Label(string component) => component switch { App => "程序", Runtime => "运行时", Engine => "引擎", _ => component };
 
-    public static UpdateManifest Parse(string json, Version version)
+    public static UpdateManifest Parse(string json, Version version, UpdateProduct? product = null)
     {
+        product ??= UpdateProduct.Current;
         using var document = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 8 });
         var root = document.RootElement;
         if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("version", out var tag) || tag.ValueKind != JsonValueKind.String || tag.GetString() != version.ToString())
@@ -67,7 +68,7 @@ public sealed class UpdateManifest
         }
         if (components.Count != Names.Count) throw new InvalidDataException("更新清单缺少组件。");
         var app = components[App].Files; var engine = components[Engine].Files;
-        if (!app.ContainsKey(UpdatePackage.Executable) || !app.ContainsKey(UpdatePackage.Updater) ||
+        if (!app.ContainsKey(product.Executable) || !app.ContainsKey(product.Updater) ||
             !engine.ContainsKey("engine/ds-free-api.exe") || !engine.ContainsKey("engine-lock.json") ||
             !components[Runtime].Files.Keys.Any(UpdatePackage.IsHostResolver))
             throw new InvalidDataException("更新清单缺少必要程序文件。");

@@ -66,6 +66,24 @@ try
         Check(process.WaitForExit(5000), "Closing the app job must terminate its engine process.");
     }
     finally { job.Dispose(); if (!process.HasExited) process.Kill(true); }
+    // One-time move of the legacy data folder (temporary folders only; the real %LOCALAPPDATA% is never touched).
+    string legacy = Path.Combine(root, "legacy-data"), moved = Path.Combine(root, "eveproxy-data");
+    Environment.SetEnvironmentVariable("DEEPSEEK_DESKTOP_DATA_DIR", legacy);
+    var before = new Settings(); before.Accounts.Add(new Account { Name = "迁移", Login = "move@example.test", Password = "fixture-move-password", DeviceId = "fixture-move-device" });
+    PrivateStorage.Save(before);
+    Check(!PrivateStorage.MigrateLegacyRoot(), "An explicit data directory must never be moved.");
+    using (new FileStream(PrivateStorage.SettingsPath, FileMode.Open, FileAccess.Read, FileShare.None))
+        Check(!PrivateStorage.MoveLegacyRoot(legacy, moved) && File.Exists(Path.Combine(legacy, "settings.dpapi")) && !Directory.Exists(moved),
+            "A legacy folder with an open file must stay in place, untouched, until a later start.");
+    Check(PrivateStorage.MoveLegacyRoot(legacy, moved) && !Directory.Exists(legacy), "The legacy data folder must move to the new location.");
+    Environment.SetEnvironmentVariable("DEEPSEEK_DESKTOP_DATA_DIR", moved);
+    var after = PrivateStorage.Load();
+    Check(after.Accounts.Single().Password == "fixture-move-password" && after.Accounts[0].DeviceId == "fixture-move-device", "Moved DPAPI settings must still decrypt.");
+    Check(new DirectoryInfo(moved).GetAccessControl().AreAccessRulesProtected, "The moved folder must keep its private ACL.");
+    Directory.CreateDirectory(legacy);
+    Check(!PrivateStorage.MoveLegacyRoot(legacy, moved) && Directory.Exists(legacy) && File.Exists(Path.Combine(moved, "settings.dpapi")), "An existing new data folder must never be replaced.");
+    Check(!PrivateStorage.MoveLegacyRoot(Path.Combine(root, "missing"), Path.Combine(root, "unused")) && !Directory.Exists(Path.Combine(root, "unused")), "Without a legacy folder nothing is created.");
+    Environment.SetEnvironmentVariable("DEEPSEEK_DESKTOP_DATA_DIR", root);
     Console.WriteLine($"PASS: {checks} native Windows checks");
 }
 finally
