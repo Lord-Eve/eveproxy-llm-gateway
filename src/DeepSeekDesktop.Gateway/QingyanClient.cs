@@ -8,9 +8,11 @@ using DeepSeekDesktop.Core;
 
 namespace DeepSeekDesktop.Gateway;
 
-public sealed class UpstreamException(int status, string message) : Exception(message)
+public sealed class UpstreamException(int status, string message, bool exitBlocked = false) : Exception(message)
 {
     public int Status { get; } = status;
+    // The upstream refused the exit network (IP judged as VPN or region), not the account.
+    public bool ExitBlocked { get; } = exitBlocked;
 }
 
 public sealed record ChatDelta(string Text, string Reasoning);

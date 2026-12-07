@@ -59,6 +59,10 @@ using var busyPool = JsonDocument.Parse("""{"idle":0,"busy":1,"error":0,"invalid
 Check(PoolStatus.Parse(busyPool.RootElement).HasUsableAccount, "Busy accounts must not be classified as failed.");
 using var partialPool = JsonDocument.Parse("""{"idle":1,"busy":0,"error":1,"invalid":0}""");
 Check(PoolStatus.Parse(partialPool.RootElement).HasFailures && PoolStatus.Parse(partialPool.RootElement).HasUsableAccount, "Partial account failures must remain visible.");
+using var blockedPool = JsonDocument.Parse("""{"idle":0,"busy":0,"error":0,"invalid":0,"blocked":1}""");
+var blocked = PoolStatus.Parse(blockedPool.RootElement);
+Check(blocked.Blocked == 1 && blocked.HasUsableAccount && blocked.HasFailures && blocked.Title == "出口网络被拒" && blocked.Detail.Contains("更换代理节点") && !blocked.Detail.Contains("登录错误"), "An exit-network refusal must name the network, not the login, and keep retests possible.");
+Check(PoolStatus.Parse(unavailable.RootElement).Blocked == 0 && PoolStatus.Parse(unavailable.RootElement).Title == "无可用账号", "Status without a blocked field must keep the former reading.");
 bool rejectedMissing = false;
 using var missingPool = JsonDocument.Parse("{}");
 try { PoolStatus.Parse(missingPool.RootElement); } catch (KeyNotFoundException) { rejectedMissing = true; }

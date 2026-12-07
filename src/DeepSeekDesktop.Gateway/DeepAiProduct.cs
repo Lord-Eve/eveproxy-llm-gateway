@@ -314,7 +314,7 @@ internal static class DeepAiHttp
         if (normalized == "not_available")
             // Exit-IP / VPN block is network-level, not a revoked API key; map to 403 so the
             // local gateway does not permanently mark the saved credential invalid.
-            return new(403, "DeepAI Code 当前出口网络被上游判定为不可用或 VPN（not_available），请检查网络或代理设置后重试。");
+            return new(403, "DeepAI Code 当前出口网络被上游判定为不可用或 VPN（not_available），账号本身未失效；请更换代理节点或出口后重试。", exitBlocked: true);
         if (status == 401 || normalized is "auth_required" or "invalid_api_key")
             return new(401, "DeepAI Code 授权已失效或 Api-Key 无效，请重新登录或更新 Api-Key。");
         if (normalized == "email_unverified")

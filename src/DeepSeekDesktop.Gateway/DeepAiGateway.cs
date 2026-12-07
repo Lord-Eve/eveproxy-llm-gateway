@@ -207,7 +207,7 @@ public sealed class DeepAiGateway : ILocalGateway
             if (counted)
             {
                 Interlocked.Increment(ref failed);
-                Volatile.Write(ref state, ex is UpstreamException { Status: 401 } ? 3 : ex is OperationCanceledException ? 0 : 2);
+                Volatile.Write(ref state, ex is UpstreamException { Status: 401 } ? 3 : ex is UpstreamException { ExitBlocked: true } ? 4 : ex is OperationCanceledException ? 0 : 2);
             }
             if (context.RequestAborted.IsCancellationRequested || lifetime.IsCancellationRequested) return;
             int status = ex switch

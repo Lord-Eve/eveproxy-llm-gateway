@@ -581,6 +581,39 @@ Check(fp1.Length == 64 && fp1 == fp2 && fp1.All(c => c is >= '0' and <= '9' or >
     Check(second.StatusCode == HttpStatusCode.ServiceUnavailable, "Invalidated gateway must fail fast with 503 until stopped and re-authenticated.");
 }
 
+// 6b. 401 not_available marks the exit network as refused (not the credential), and the next request may still run.
+{
+    int port = FreePort();
+    var settings = new Settings { Provider = Providers.DeepAi, Port = port, HourlyQuota = 10, Accounts = [new Account { Provider = Providers.DeepAi, Name = "Exit", AccessToken = "fixture-deepai-key-0123456789" }] };
+    bool blockExit = true;
+    var handler = new StubHandler((req, _) =>
+    {
+        if (req.RequestUri!.AbsolutePath == "/deepai_code/models")
+            return Task.FromResult(JsonResponse(HttpStatusCode.OK, """{"models":[{"id":"glm-5.3-flash","name":"GLM"}]}"""));
+        if (blockExit)
+            return Task.FromResult(JsonResponse(HttpStatusCode.Unauthorized, """{"error":{"code":"not_available","message":"DeepAI is not available with a VPN."}}"""));
+        return Task.FromResult(SseResponse(
+            """{"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":null}]}""",
+            """{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}""",
+            "[DONE]"));
+    });
+    await using var gateway = new DeepAiGateway(settings, handler: handler, product: new DeepAiProduct("https://deepai-fixture.invalid"), machineFingerprint: fp1);
+    await gateway.StartAsync();
+    using var local = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}") };
+    local.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", settings.ApiKey);
+    const string chat = """{"model":"glm-5.3-flash","messages":[{"role":"user","content":"hi"}]}""";
+    using (var refused = await local.PostAsync("/v1/chat/completions", new StringContent(chat, Encoding.UTF8, "application/json")))
+    {
+        var status = gateway.Status("status");
+        string message = JsonDocument.Parse(await refused.Content.ReadAsStringAsync()).RootElement.GetProperty("error").GetProperty("message").GetString() ?? "";
+        Check(refused.StatusCode == HttpStatusCode.Forbidden && status.GetProperty("blocked").GetInt32() == 1 && status.GetProperty("invalid").GetInt32() == 0 && status.GetProperty("error").GetInt32() == 0 && message.Contains("账号本身未失效"), "not_available must mark the exit network as refused, not the account as invalid or failed.");
+        Check(PoolStatus.Parse(status).Title == "出口网络被拒", "The pool title must read as an exit-network refusal.");
+    }
+    blockExit = false;
+    using (var retried = await local.PostAsync("/v1/chat/completions", new StringContent(chat, Encoding.UTF8, "application/json")))
+        Check(retried.StatusCode == HttpStatusCode.OK && gateway.Status("status").GetProperty("idle").GetInt32() == 1 && gateway.Status("status").GetProperty("blocked").GetInt32() == 0, "After switching exits, the next request must run and a success must clear the refusal.");
+}
+
 // 7. Hourly quota enforcement returns 429 after quota is reached.
 {
     int port = FreePort();
