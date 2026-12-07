@@ -1,0 +1,68 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:sys="clr-namespace:System;assembly=System.Runtime">
+  <!-- Type scale. Chinese text is set in Microsoft YaHei UI, which only has Light, Regular and Bold: Medium renders as
+       Regular and SemiBold as Bold. So the scale uses two weights only, Regular and Bold, and six sizes:
+
+         24  Display   channel title in the details panel
+         20  Numeral   the counters in the core card (Chakra Petch, digits only)
+         15  Title     active channel in the command bar
+         13  Body      body text, list names, row titles; Bold for section headings
+         12  Caption   descriptions, subtitles, field labels, hints, status bar, buttons
+         11  Label     uppercase tags, channel numbers
+
+       Text colour has three levels: EpText for content, EpSecondary for descriptions, EpTertiary for captions and
+       labels. Accent text is kept for things that can be clicked or that show the current selection's state.
+       JetBrains Mono is kept for machine values (address, key, port, logs, commands); Chakra Petch only for the
+       EveProxy wordmark and the counters. -->
+
+  <FontFamily x:Key="EpFontUi">Microsoft YaHei UI, Segoe UI Variable, Segoe UI</FontFamily>
+  <FontFamily x:Key="EpFontDisplay">./Assets/Fonts/#Chakra Petch, Microsoft YaHei UI</FontFamily>
+  <FontFamily x:Key="EpFontMono">./Assets/Fonts/#JetBrains Mono, Microsoft YaHei UI</FontFamily>
+
+  <sys:Double x:Key="EpSizeDisplay">24</sys:Double>
+  <sys:Double x:Key="EpSizeNumeral">20</sys:Double>
+  <sys:Double x:Key="EpSizeTitle">15</sys:Double>
+  <sys:Double x:Key="EpSizeBody">13</sys:Double>
+  <sys:Double x:Key="EpSizeCaption">12</sys:Double>
+  <sys:Double x:Key="EpSizeLabel">11</sys:Double>
+
+  <!-- Content styles leave Foreground to inheritance, so list rows and buttons keep their own state colours. -->
+  <Style x:Key="EpTextDisplay" TargetType="TextBlock">
+    <Setter Property="FontSize" Value="{StaticResource EpSizeDisplay}" />
+    <Setter Property="FontWeight" Value="Bold" />
+  </Style>
+
+  <Style x:Key="EpTextTitle" TargetType="TextBlock">
+    <Setter Property="FontSize" Value="{StaticResource EpSizeTitle}" />
+    <Setter Property="FontWeight" Value="Bold" />
+  </Style>
+
+  <Style x:Key="EpTextHeading" TargetType="TextBlock">
+    <Setter Property="FontSize" Value="{StaticResource EpSizeBody}" />
+    <Setter Property="FontWeight" Value="Bold" />
+  </Style>
+
+  <Style x:Key="EpTextBody" TargetType="TextBlock">
+    <Setter Property="FontSize" Value="{StaticResource EpSizeBody}" />
+  </Style>
+
+  <!-- Descriptions under a heading or a row title. -->
+  <Style x:Key="EpTextNote" TargetType="TextBlock">
+    <Setter Property="FontSize" Value="{StaticResource EpSizeCaption}" />
+    <Setter Property="Foreground" Value="{DynamicResource EpSecondary}" />
+    <Setter Property="LineHeight" Value="18" />
+  </Style>
+
+  <!-- Quieter than a note: subtitles, hints, the status bar. -->
+  <Style x:Key="EpTextCaption" TargetType="TextBlock">
+    <Setter Property="FontSize" Value="{StaticResource EpSizeCaption}" />
+    <Setter Property="Foreground" Value="{DynamicResource EpTertiary}" />
+  </Style>
+
+  <!-- Machine values: addresses, keys, ports, commands. -->
+  <Style x:Key="EpTextMono" TargetType="TextBlock">
+    <Setter Property="FontFamily" Value="{StaticResource EpFontMono}" />
+    <Setter Property="FontSize" Value="{StaticResource EpSizeCaption}" />
+  </Style>
+</ResourceDictionary>
