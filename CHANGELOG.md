@@ -1,5 +1,13 @@
 # 更新记录
 
+## 未发布
+
+- DeepAI Code 协议车道由 8 升到 9，与 2026-12-06 发布的官方桌面端 0.3.58 一致。上游同日起只接受车道 9，此前版本的 DeepAI Code 通道会全部返回 426。上游再次抬升车道时，426 提示会写明本程序发送的车道；手动查询 Theos 额度时，若上游返回的车道与本程序不同，额度说明中会一并提示。
+- DeepAI Code 支持图片输入：Chat Completions 的 `image_url` 与 Responses 的 `input_image` 内容块放在 `user` 消息中，以 base64 data URL（PNG、JPEG、WebP）转发；原生 Responses 模型（如 `gpt-6.2-astra`）原样转发 `input_image`。图片沿用 CodeBuddy / WorkBuddy 的本机检查规则（与 Buddy 共用同一套实现），模型目录明确只支持文本的模型在本机拒绝图片；`/v1/models` 新增 `supports_images` 字段，目录未给出 `input` 时显示为 `null`，不再当作不支持。读取模型目录时，状态栏显示声明支持图片的模型数。
+- DeepAI Code 本地请求体上限由 1 MB 提高到 32 MB；排队名额改为在读取请求体之前占用，最多 8 个请求排队。发往上游的请求体直接按 UTF-8 生成，base64 中的 `+` 不再写成 `\u002B`。请求体超过上游约 196 KB 的已知静默截断阈值时，运行日志会记录请求体大小（不记录内容）。
+- DeepAI Code 上游以 `400 invalid_request_error`（不带已知文案）拒绝请求体时，也会去掉扩展字段重试一次；模型目录只给 `premier` 而没有价格的模型标注为“付费”。
+- 协议参考更新到 DeepAICode2API `7cf36e0`（v0.2.6）并固定 dsh-deepai-connector 的提交 `6642f1e`。
+
 ## 1.2.0 — 2026-12-07
 
 - CodeBuddy（国内版）与 WorkBuddy（国际版）支持图片输入：Chat Completions 的 `image_url` 与 Responses 的 `input_image` 内容块放在 `user` 消息中，以 base64 data URL（PNG、JPEG、WebP）转发给上游。此前这两个通道会直接拒绝图片。网络图片链接、`file_id` 引用、音频与文件仍明确拒绝。

@@ -159,6 +159,7 @@ Check(fp1.Length == 64 && fp1 == fp2 && fp1.All(c => c is >= '0' and <= '9' or >
         try { await new DeepAiClient(http, account, product, fp1).FetchBalanceAsync(CancellationToken.None); }
         catch (UpstreamException ex) { laneError = ex.Message; }
         Check(laneError.Contains("EveProxy", StringComparison.Ordinal) && !laneError.Contains("DeepSeek Desktop", StringComparison.Ordinal), "426 lane upgrade error must reference EveProxy rather than the legacy brand.");
+        Check(laneError.Contains("车道 9", StringComparison.Ordinal), "426 lane upgrade error must name the lane this build sends.");
     }
     await CheckStatus(HttpStatusCode.Unauthorized, """{"error":{"code":"auth_required"}}""", 401);
     await CheckStatus(HttpStatusCode.Unauthorized, """{"error":{"code":"not_available","message":"DeepAI is not available with a VPN."}}""", 403);
@@ -212,6 +213,32 @@ Check(fp1.Length == 64 && fp1 == fp2 && fp1.All(c => c is >= '0' and <= '9' or >
             Check(!msg.TryGetProperty("reasoning_content", out _) && !msg.TryGetProperty("name", out _), "Sanitized retry payload must strip message-level reasoning_content and name.");
     }
 
+    // A bare 400 invalid_request_error (no known text) is also a body-shape rejection and retries once sanitized.
+    var bareBodies = new List<string>();
+    using var bareHttp = new HttpClient(new StubHandler(async (req, ct) =>
+    {
+        bareBodies.Add(await req.Content!.ReadAsStringAsync(ct));
+        if (bareBodies.Count == 1) return JsonResponse(HttpStatusCode.BadRequest, """{"error":{"code":"invalid_request_error","message":"Bad request."}}""");
+        return SseResponse(
+            """{"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":null}]}""",
+            """{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}""",
+            "[DONE]");
+    }));
+    await foreach (var _ in new DeepAiClient(bareHttp, account, product, fp1).ChatEventsAsync(builtRequest, CancellationToken.None)) { }
+    Check(bareBodies.Count == 2 && !bareBodies[1].Contains("prompt_cache_key", StringComparison.Ordinal), "400 invalid_request_error without a known text must retry once with the sanitized payload.");
+    // A 400 with another code is not a body-shape rejection and is not retried.
+    int otherAttempts = 0;
+    using var otherHttp = new HttpClient(new StubHandler((_, _) => { otherAttempts++; return Task.FromResult(JsonResponse(HttpStatusCode.BadRequest, """{"error":{"code":"context_length_exceeded","message":"too long"}}""")); }));
+    await RejectAsync(async () => { await foreach (var _ in new DeepAiClient(otherHttp, account, product, fp1).ChatEventsAsync(builtRequest, CancellationToken.None)) { } }, 400, "Other 400 codes must surface as 400.");
+    Check(otherAttempts == 1, "Other 400 codes must not trigger the sanitized retry.");
+
+    // /theos lane_version above this build's lane is reported as drift.
+    using (var driftHttp = new HttpClient(new StubHandler((_, _) => Task.FromResult(JsonResponse(HttpStatusCode.OK, """{"balance":"1","lane_version":10}""")))))
+    {
+        var drift = await new DeepAiClient(driftHttp, account, product, fp1).FetchBalanceAsync(CancellationToken.None);
+        Check(drift.LaneVersion == 10 && drift.LaneDrift, "A /theos lane_version different from the sent lane must be flagged as drift.");
+    }
+
     // Already minimal payload must NOT blindly retry an identical rejected body
     int minimalAttempts = 0;
     using var minimalHttp = new HttpClient(new StubHandler((_, _) =>
@@ -261,7 +288,7 @@ Check(fp1.Length == 64 && fp1 == fp2 && fp1.All(c => c is >= '0' and <= '9' or >
         seenPaths.Add(req.RequestUri!.AbsolutePath);
         Check(!req.Headers.Contains("Authorization"), "DeepAI upstream requests must use Api-Key, never Authorization.");
         Check(req.Headers.TryGetValues(DeepAiProduct.HeaderKey, out var keys) && keys.Single() == "fixture-deepai-key-0123456789", "Api-Key header must match saved account.");
-        Check(req.Headers.TryGetValues(DeepAiProduct.HeaderLane, out var lanes) && lanes.Single() == DeepAiProduct.LaneVersion, "Lane header must be 8.");
+        Check(DeepAiProduct.LaneVersion == "9" && req.Headers.TryGetValues(DeepAiProduct.HeaderLane, out var lanes) && lanes.Single() == "9", "Lane header must be 9 (DeepAI Code 0.3.58).");
         Check(req.Headers.TryGetValues(DeepAiProduct.HeaderMachine, out var machines) && machines.Single() == fp1, "Machine fingerprint header must be sent.");
         Check(req.Headers.TryGetValues(DeepAiProduct.HeaderInstance, out var instances), "Instance header must be sent.");
         string inst = instances!.Single();
@@ -286,7 +313,7 @@ Check(fp1.Length == 64 && fp1 == fp2 && fp1.All(c => c is >= '0' and <= '9' or >
         if (req.RequestUri.AbsolutePath == "/deepai_code/theos")
         {
             Check(!req.Headers.Contains("X-DeepAI-Code-Check-In"), "Manual balance query must not loop check-in headers.");
-            return JsonResponse(HttpStatusCode.OK, """{"enabled":true,"balance":"123.50000","granted":"200.00000","refresh_at":"2026-12-05T01:35:13+00:00","lane_version":8}""");
+            return JsonResponse(HttpStatusCode.OK, """{"enabled":true,"balance":"123.50000","granted":"200.00000","refresh_at":"2026-12-05T01:35:13+00:00","lane_version":9}""");
         }
         if (req.RequestUri.AbsolutePath == "/deepai_code/chat/completions")
         {
@@ -334,7 +361,7 @@ Check(fp1.Length == 64 && fp1 == fp2 && fp1.All(c => c is >= '0' and <= '9' or >
 
     // On-demand BalanceAsync calls /theos
     var balance = await gateway.BalanceAsync();
-    Check(balance.Balance == 123.5m && balance.Granted == 200m && balance.LaneVersion == 8 && balance.RefreshAt == "2026-12-05T01:35:13+00:00", "On-demand balance query must parse /theos fields.");
+    Check(balance.Balance == 123.5m && balance.Granted == 200m && balance.LaneVersion == 9 && !balance.LaneDrift && balance.RefreshAt == "2026-12-05T01:35:13+00:00", "On-demand balance query must parse /theos fields; lane 9 is no drift.");
 
     using var local = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}") };
     // Security: missing auth -> 401, Origin header -> 403
@@ -443,10 +470,10 @@ Check(fp1.Length == 64 && fp1 == fp2 && fp1.All(c => c is >= '0' and <= '9' or >
     Check(stats.GetProperty("success_requests").GetInt32() == 6 && stats.GetProperty("failed_requests").GetInt32() == 0, "Gateway stats must accurately count successful requests.");
 }
 
-// 5. Protocol validation edge cases: reject image content, store=true, previous_response_id, non-function tools, NativeResponses inbound & outbound security.
+// 5. Protocol validation edge cases: reject remote image links, store=true, previous_response_id, non-function tools, NativeResponses inbound & outbound security.
 {
     var catalog = new DeepAiModel[] { new("glm-5.3-flash", "GLM", 320000, 131072, null, "0", true, true), new("gpt-6.2-astra", "Astra", 320000, 128000, "openai-responses", "40", true, true) };
-    RejectArg(() => DeepAiProtocol.Chat(JsonDocument.Parse("""{"model":"glm-5.3-flash","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.invalid/a.png"}}]}]}""").RootElement, catalog), "Image content must be rejected.");
+    RejectArg(() => DeepAiProtocol.Chat(JsonDocument.Parse("""{"model":"glm-5.3-flash","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.invalid/a.png"}}]}]}""").RootElement, catalog), "Remote image links must be rejected (data URLs only).");
     RejectArg(() => DeepAiProtocol.ResponsesToChat(JsonDocument.Parse("""{"model":"glm-5.3-flash","input":"hi","store":true}""").RootElement, catalog), "store: true must be rejected.");
     RejectArg(() => DeepAiProtocol.ResponsesToChat(JsonDocument.Parse("""{"model":"glm-5.3-flash","input":"hi","previous_response_id":"resp_1"}""").RootElement, catalog), "previous_response_id must be rejected.");
     RejectArg(() => DeepAiProtocol.NativeResponses(JsonDocument.Parse("""{"model":"gpt-6.2-astra","input":"hi","tools":[{"type":"web_search"}]}""").RootElement, catalog), "Non-function tools must be rejected on native responses.");
@@ -582,6 +609,153 @@ Check(fp1.Length == 64 && fp1 == fp2 && fp1.All(c => c is >= '0' and <= '9' or >
     Check(first.StatusCode == HttpStatusCode.OK, "First request within hourly quota must succeed.");
     using var second = await local.PostAsync("/v1/chat/completions", new StringContent("""{"model":"glm-5.3-flash","messages":[{"role":"user","content":"hi"}]}""", Encoding.UTF8, "application/json"));
     Check(second.StatusCode == HttpStatusCode.TooManyRequests, "Second request exceeding hourly quota must return 429.");
+}
+
+// 8. Catalog image flags (three-state), premier tier, and data-URL image input through the local gateway.
+{
+    const string catalogJson = """
+    {"models":[
+      {"id":"vision","name":"Vision","input":["text","image"],"theosPerRequest":"0"},
+      {"id":"text-only","name":"Text","input":["text"],"theosPerRequest":"3"},
+      {"id":"unknown","name":"Unknown","premier":true},
+      {"id":"plain","name":"Plain"}
+    ]}
+    """;
+    using (var catalogHttp = new HttpClient(new StubHandler((_, _) => Task.FromResult(JsonResponse(HttpStatusCode.OK, catalogJson)))))
+    {
+        var parsed = await new DeepAiClient(catalogHttp, new Account { Provider = Providers.DeepAi, Name = "Catalog", AccessToken = "fixture-deepai-key-0123456789" }, new DeepAiProduct("https://deepai-fixture.invalid"), fp1).FetchModelsAsync(CancellationToken.None);
+        Check(parsed[0].SupportsImages == true && parsed[1].SupportsImages == false && parsed[2].SupportsImages == null, "Catalog input list must map to true/false, and a missing list to unknown (null).");
+        Check(parsed[2].Tier == "付费" && parsed[3].Tier == null && parsed[1].Tier == "3 Theos/次", "premier without a price must show as paid; no price and no premier stays unknown.");
+    }
+
+    byte[] png = new byte[96 * 1024];
+    new Random(7).NextBytes(png);
+    byte[] signature = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+    signature.CopyTo(png, 0);
+    string pngBase64 = Convert.ToBase64String(png);
+    Check(pngBase64.Contains('+'), "Fixture image must contain '+' to check unescaped forwarding.");
+    string pngUrl = "data:image/png;base64," + pngBase64;
+    byte[] bigPng = new byte[1536 * 1024];
+    new Random(9).NextBytes(bigPng);
+    signature.CopyTo(bigPng, 0);
+    string bigPngUrl = "data:image/png;base64," + Convert.ToBase64String(bigPng);
+
+    int port = FreePort();
+    var settings = new Settings { Provider = Providers.DeepAi, Port = port, HourlyQuota = 50, Accounts = [new Account { Provider = Providers.DeepAi, Name = "Vision", AccessToken = "fixture-deepai-key-0123456789" }] };
+    var upstreamCalls = new List<string>();
+    string? chatBody = null, responsesBody = null;
+    var logs = new List<string>();
+    var handler = new StubHandler(async (req, ct) =>
+    {
+        string path = req.RequestUri!.AbsolutePath;
+        upstreamCalls.Add(path);
+        if (path == "/deepai_code/models")
+            return JsonResponse(HttpStatusCode.OK, """
+            {"models":[
+              {"id":"glm-5.3-flash","name":"GLM 5.3 Flash","reasoning":true,"input":["text","image"],"theosPerRequest":"0"},
+              {"id":"glm-5.3","name":"GLM 5.3","reasoning":true,"input":["text"],"theosPerRequest":"3"},
+              {"id":"gpt-6.2-astra","name":"Astra","input":["text","image"],"theosPerRequest":"40","api":"openai-responses"}
+            ]}
+            """);
+        if (path == "/deepai_code/chat/completions")
+        {
+            chatBody = await req.Content!.ReadAsStringAsync(ct);
+            Check(req.Content.Headers.ContentType?.MediaType == "application/json" && req.Content.Headers.ContentType.CharSet == "utf-8", "Upstream chat body must be sent as UTF-8 JSON.");
+            return SseResponse(
+                """{"choices":[{"index":0,"delta":{"content":"看到了"},"finish_reason":null}]}""",
+                """{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}""",
+                "[DONE]");
+        }
+        if (path == "/deepai_code/responses")
+        {
+            responsesBody = await req.Content!.ReadAsStringAsync(ct);
+            return SseResponse(
+                """{"type":"response.completed","response":{"id":"resp_img","object":"response","status":"completed","model":"gpt-6.2-astra","output":[{"id":"msg_1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"image ok"}]}]}}""");
+        }
+        return JsonResponse(HttpStatusCode.NotFound, "{}");
+    });
+    await using var gateway = new DeepAiGateway(settings, line => { lock (logs) logs.Add(line); }, handler, new DeepAiProduct("https://deepai-fixture.invalid"), fp1);
+    await gateway.StartAsync();
+    using var local = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}") };
+    local.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", settings.ApiKey);
+    async Task<(HttpStatusCode Status, string Body)> Post(string path, JsonObject body)
+    {
+        using var response = await local.PostAsync(path, new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"));
+        return (response.StatusCode, await response.Content.ReadAsStringAsync());
+    }
+    JsonObject ChatImage(string model, string url, string role = "user") => new()
+    {
+        ["model"] = model,
+        ["messages"] = new JsonArray(new JsonObject { ["role"] = role, ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = "描述图片" }, new JsonObject { ["type"] = "image_url", ["image_url"] = new JsonObject { ["url"] = url, ["detail"] = "low" } }) })
+    };
+
+    using (var modelsResp = await local.GetAsync("/v1/models"))
+    {
+        using var doc = JsonDocument.Parse(await modelsResp.Content.ReadAsStringAsync());
+        var data = doc.RootElement.GetProperty("data");
+        Check(data[0].GetProperty("supports_images").GetBoolean() && !data[1].GetProperty("supports_images").GetBoolean(), "/v1/models must expose supports_images from the catalog.");
+    }
+
+    // Chat: a data-URL image in a user message reaches the upstream as an image_url part, '+' unescaped and detail dropped.
+    var (status, body) = await Post("/v1/chat/completions", ChatImage("glm-5.3-flash", pngUrl));
+    Check(status == HttpStatusCode.OK && body.Contains("看到了"), "Chat with a data-URL image on an image model must succeed.");
+    using (var doc = JsonDocument.Parse(chatBody!))
+    {
+        var content = doc.RootElement.GetProperty("messages")[1].GetProperty("content");
+        Check(content.GetArrayLength() == 2 && content[0].GetProperty("text").GetString() == "描述图片" && content[1].GetProperty("type").GetString() == "image_url"
+            && content[1].GetProperty("image_url").GetProperty("url").GetString() == pngUrl && !content[1].GetProperty("image_url").TryGetProperty("detail", out _), "Upstream chat must carry the text part and the image_url data URL without detail.");
+        Check(chatBody!.Contains(pngBase64, StringComparison.Ordinal) && !chatBody.Contains("\\u", StringComparison.Ordinal), "Upstream chat body must keep base64 '+' and Chinese text unescaped.");
+    }
+    int before = upstreamCalls.Count;
+    (status, body) = await Post("/v1/chat/completions", ChatImage("glm-5.3", pngUrl));
+    Check(status == HttpStatusCode.BadRequest && body.Contains("不支持图片", StringComparison.Ordinal) && upstreamCalls.Count == before, "An image for a model declared text-only must fail locally without an upstream call.");
+    (status, body) = await Post("/v1/chat/completions", ChatImage("glm-5.3-flash", "https://example.invalid/a.png"));
+    Check(status == HttpStatusCode.BadRequest && body.Contains("data URL", StringComparison.Ordinal) && upstreamCalls.Count == before, "Remote image links must be refused locally.");
+    (status, body) = await Post("/v1/chat/completions", ChatImage("glm-5.3-flash", "data:image/jpeg;base64," + pngBase64));
+    Check(status == HttpStatusCode.BadRequest && body.Contains("格式不一致", StringComparison.Ordinal) && upstreamCalls.Count == before, "An image whose bytes do not match the declared type must be refused locally.");
+    (status, _) = await Post("/v1/chat/completions", ChatImage("glm-5.3-flash", pngUrl, "system"));
+    Check(status == HttpStatusCode.BadRequest && upstreamCalls.Count == before, "Images outside user messages must be refused.");
+
+    // Bodies over 1 MB are accepted now; bodies over the known ~196 KB upstream truncation threshold are logged by size only.
+    logs.Clear();
+    (status, _) = await Post("/v1/chat/completions", ChatImage("glm-5.3-flash", bigPngUrl));
+    Check(status == HttpStatusCode.OK && chatBody!.Length > 2 * 1024 * 1024, "A request body above the former 1 MB local limit must be forwarded.");
+    lock (logs) Check(logs.Any(l => l.Contains("截断阈值", StringComparison.Ordinal) && !l.Contains("base64", StringComparison.Ordinal)), "An upstream body above the silent-truncation threshold must be logged by size without content.");
+
+    // Bridged Responses: input_image becomes a Chat image_url part.
+    var bridged = new JsonObject
+    {
+        ["model"] = "glm-5.3-flash", ["store"] = false,
+        ["input"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = new JsonArray(new JsonObject { ["type"] = "input_text", ["text"] = "看图" }, new JsonObject { ["type"] = "input_image", ["image_url"] = pngUrl, ["detail"] = "auto" }) })
+    };
+    (status, _) = await Post("/v1/responses", bridged);
+    using (var doc = JsonDocument.Parse(chatBody!))
+    {
+        var content = doc.RootElement.GetProperty("messages")[1].GetProperty("content");
+        Check(status == HttpStatusCode.OK && content[1].GetProperty("image_url").GetProperty("url").GetString() == pngUrl, "Bridged /v1/responses must forward input_image as a Chat image_url part.");
+    }
+    bridged["input"]![0]!["content"]![1]!["image_url"] = new JsonObject { ["url"] = pngUrl };
+    (status, body) = await Post("/v1/responses", bridged);
+    Check(status == HttpStatusCode.BadRequest && body.Contains("data URL 字符串", StringComparison.Ordinal), "A Chat-style image_url object in Responses must be named as the wrong shape.");
+
+    // Native Responses: input_image is forwarded as a checked data URL to /deepai_code/responses.
+    var native = new JsonObject
+    {
+        ["model"] = "gpt-6.2-astra", ["store"] = false,
+        ["input"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = new JsonArray(new JsonObject { ["type"] = "input_text", ["text"] = "看图" }, new JsonObject { ["type"] = "input_image", ["image_url"] = pngUrl, ["detail"] = "high" }) })
+    };
+    (status, body) = await Post("/v1/responses", native);
+    Check(status == HttpStatusCode.OK && body.Contains("image ok"), "Native /v1/responses with an image must succeed.");
+    using (var doc = JsonDocument.Parse(responsesBody!))
+    {
+        var content = doc.RootElement.GetProperty("input")[0].GetProperty("content");
+        Check(content[0].GetProperty("type").GetString() == "input_text" && content[1].GetProperty("type").GetString() == "input_image"
+            && content[1].GetProperty("image_url").GetString() == pngUrl && content[1].GetProperty("detail").GetString() == "high", "Native upstream Responses must carry input_text and the input_image data URL with its detail.");
+    }
+    before = upstreamCalls.Count;
+    native["input"]![0]!["content"]![1]!["file_id"] = "file_1";
+    (status, body) = await Post("/v1/responses", native);
+    Check(status == HttpStatusCode.BadRequest && upstreamCalls.Count == before, "file_id image references must be refused locally on native Responses.");
 }
 
 Console.WriteLine($"PASS: {checks} DeepAI Code OAuth, protocol, and gateway checks (mock HTTP only; no real account or credits)");

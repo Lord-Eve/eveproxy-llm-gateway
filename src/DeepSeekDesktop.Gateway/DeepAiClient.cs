@@ -4,13 +4,20 @@ using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Encodings.Web;
 using System.Text.Json.Nodes;
 using DeepSeekDesktop.Core;
 
 namespace DeepSeekDesktop.Gateway;
 
-public sealed class DeepAiClient(HttpClient http, Account account, DeepAiProduct? product = null, string? machineFingerprint = null)
+public sealed class DeepAiClient(HttpClient http, Account account, DeepAiProduct? product = null, string? machineFingerprint = null, Action<string>? log = null)
 {
+    // Upstream drops the head of request bodies above about 196,608 bytes without an error
+    // (system prompt and earliest turns; reported by DeepAICode2API issue #7). Such requests
+    // are still sent, as the official client does, but the local log records the size.
+    public const int SilentTruncationBytes = 196608;
+    // Base64 images make bodies large: write them once as UTF-8 and keep '+' unescaped.
+    private static readonly JsonSerializerOptions UpstreamJson = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private readonly DeepAiProduct product = product ?? new DeepAiProduct();
     private readonly string instanceId = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
     private readonly string? explicitFingerprint = machineFingerprint;
@@ -21,6 +28,21 @@ public sealed class DeepAiClient(HttpClient http, Account account, DeepAiProduct
         using var request = create(fingerprint);
         try { return await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation); }
         catch (HttpRequestException) { throw new UpstreamException(502, "DeepAI Code 上游连接失败，请检查网络。"); }
+    }
+
+    private byte[] Payload(JsonObject body, bool report = true)
+    {
+        byte[] payload = JsonSerializer.SerializeToUtf8Bytes(body, UpstreamJson);
+        if (report && payload.Length > SilentTruncationBytes)
+            log?.Invoke($"DeepAI Code 请求体约 {payload.Length / 1024} KB，超过上游约 {SilentTruncationBytes / 1024} KB 的已知截断阈值，最早的系统提示或历史可能被上游丢弃。");
+        return payload;
+    }
+
+    private static ByteArrayContent JsonContent(byte[] payload)
+    {
+        var content = new ByteArrayContent(payload);
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
+        return content;
     }
 
     public async Task<IReadOnlyList<DeepAiModel>> FetchModelsAsync(CancellationToken cancellation)
@@ -55,9 +77,11 @@ public sealed class DeepAiClient(HttpClient http, Account account, DeepAiProduct
             string api = DeepAiHttp.Text(entry, "api").Trim();
             string theos = DeepAiHttp.Text(entry, "theosPerRequest").Trim();
             bool reasoning = entry.TryGetProperty("reasoning", out var r) && r.ValueKind == JsonValueKind.True;
-            bool images = entry.TryGetProperty("input", out var input) && input.ValueKind == JsonValueKind.Array
-                && input.EnumerateArray().Any(v => v.ValueKind == JsonValueKind.String && v.GetString() == "image");
-            result.Add(new(id, safeName, contextWindow, maxTokens, api.Length > 0 ? api : null, theos.Length > 0 ? theos : null, reasoning, images));
+            bool? images = entry.TryGetProperty("input", out var input) && input.ValueKind == JsonValueKind.Array
+                ? input.EnumerateArray().Any(v => v.ValueKind == JsonValueKind.String && v.GetString() == "image")
+                : null;
+            bool premier = entry.TryGetProperty("premier", out var p) && p.ValueKind == JsonValueKind.True;
+            result.Add(new(id, safeName, contextWindow, maxTokens, api.Length > 0 ? api : null, theos.Length > 0 ? theos : null, reasoning, images, premier));
         }
         return result;
     }
@@ -96,13 +120,13 @@ public sealed class DeepAiClient(HttpClient http, Account account, DeepAiProduct
         {
             for (int attempt = 0; attempt < 2; attempt++)
             {
-                string payloadText = body.ToJsonString();
+                byte[] upstreamBody = Payload(body);
                 response = await SendRawAsync(fp =>
                 {
                     var message = product.Request(HttpMethod.Post, "/chat/completions", account.AccessToken, instanceId, fp);
                     message.Headers.Accept.Clear();
                     message.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
-                    message.Content = new StringContent(payloadText, Encoding.UTF8, "application/json");
+                    message.Content = JsonContent(upstreamBody);
                     return message;
                 }, cancellation);
                 if (response.IsSuccessStatusCode) break;
@@ -112,7 +136,7 @@ public sealed class DeepAiClient(HttpClient http, Account account, DeepAiProduct
                 if (attempt == 0 && error.BodyRejected)
                 {
                     var sanitized = DeepAiProtocol.SanitizeDesktopChat(body);
-                    if (sanitized.ToJsonString() != payloadText)
+                    if (!Payload(sanitized, false).AsSpan().SequenceEqual(upstreamBody))
                     {
                         body = sanitized;
                         continue;
@@ -178,13 +202,13 @@ public sealed class DeepAiClient(HttpClient http, Account account, DeepAiProduct
         body["store"] = false;
         if (string.IsNullOrWhiteSpace(body["instructions"]?.GetValue<string>()))
             body["instructions"] = "You are a helpful assistant.";
-        string payloadText = body.ToJsonString();
+        byte[] upstreamBody = Payload(body);
         using var response = await SendRawAsync(fp =>
         {
             var message = product.Request(HttpMethod.Post, "/responses", account.AccessToken, instanceId, fp);
             message.Headers.Accept.Clear();
             message.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
-            message.Content = new StringContent(payloadText, Encoding.UTF8, "application/json");
+            message.Content = JsonContent(upstreamBody);
             return message;
         }, cancellation);
         if (!response.IsSuccessStatusCode) throw (await DeepAiHttp.ReadErrorAsync(response, cancellation)).Exception;
