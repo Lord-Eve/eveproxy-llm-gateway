@@ -32,7 +32,9 @@ internal static class ThemePalette
         ("EpBorderStrong", 0xFF93C5FD, 0x5293C5FD),
         ("EpText", 0xFF172554, 0xFFEEF6FF),
         ("EpSecondary", 0xFF3F495F, 0xFFBFCDE8),
-        ("EpTertiary", 0xFF5E6880, 0xFF929CB3),
+        // Light tertiary text also sits on the 100 selection and the 200 glow behind the status
+        // bar, so it is dark enough for 4.5:1 on #BFDBFE, not only on white.
+        ("EpTertiary", 0xFF545E75, 0xFF929CB3),
         ("EpAccent", 0xFF3B82F6, 0xFF93C5FD),
         ("EpAccentText", 0xFF1D4ED8, 0xFF93C5FD),
         ("EpAccentSoft", 0xFFEEF6FF, 0x1793C5FD),
