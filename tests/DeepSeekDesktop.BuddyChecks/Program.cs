@@ -121,6 +121,13 @@ Bad(() => BuddyProtocol.Responses(Element(ResponsesUser(new JsonObject { ["type"
 Bad(() => BuddyProtocol.Responses(Element(ResponsesUser(new JsonObject { ["type"] = "input_file", ["file_data"] = "AAAA" })), [visionModel]), "Responses file input must still fail explicitly.");
 Bad(() => BuddyProtocol.Responses(Element(ResponsesUser(new JsonObject { ["type"] = "input_image", ["image_url"] = webp })), catalog), "Responses images must also respect a catalog that declares no image support.");
 Bad(() => BuddyProtocol.Responses(Element(new JsonObject { ["model"] = catalog[0].Id, ["instructions"] = "简短回答", ["input"] = new JsonArray(new JsonObject { ["role"] = "system", ["content"] = new JsonArray(new JsonObject { ["type"] = "input_image", ["image_url"] = webp }) }) }), [visionModel]), "Responses images outside user messages must fail.");
+string? Refusal(Action action) { try { action(); return null; } catch (ArgumentException ex) { return ex.Message; } }
+Check(Refusal(() => BuddyProtocol.Responses(Element(ResponsesUser(new JsonObject { ["type"] = "input_image", ["image_url"] = new JsonObject { ["url"] = webp } })), [visionModel]))?.Contains("data URL 字符串") == true, "A Chat-style image_url object in Responses must be named as the wrong shape, not reported as a missing image.");
+Check(Refusal(() => BuddyProtocol.Responses(Element(ResponsesUser(new JsonObject { ["type"] = "input_image", ["image_url"] = webp, ["bogus"] = 1 })), [visionModel]))?.Contains("bogus") == true, "Unknown input_image fields must fail by name, as unknown fields in Chat image_url objects do.");
+Bad(() => BuddyProtocol.Responses(Element(ResponsesUser(new JsonObject { ["type"] = "input_image", ["image_url"] = webp, ["detail"] = "ultra" })), [visionModel]), "Responses image detail must be validated like Chat's.");
+Check(Refusal(() => BuddyProtocol.Chat(Element(Vision(new JsonObject { ["type"] = "image_url", ["image_url"] = new JsonObject { ["url"] = Png() }, ["detail"] = "low" })), [visionModel]))?.Contains("detail") == true, "A detail placed beside image_url must fail with a hint instead of being dropped.");
+string padded = Png(12); int data = padded.IndexOf(',') + 1;
+Bad(() => BuddyProtocol.Chat(Element(Vision(ImagePart(padded[..(data + 20)] + "=" + padded[(data + 21)..]))), [visionModel]), "Padding inside the data, past the decoded file signature, must still fail.");
 
 foreach (string provider in new[] { Providers.CodeBuddy, Providers.WorkBuddy })
 {
@@ -273,6 +280,10 @@ await using (var gateway = new BuddyGateway(visionSettings, handler: visionHandl
         var parts = visionHandler.LastRequest?["messages"]?[1]?["content"] as JsonArray;
         Check(response.IsSuccessStatusCode && parts?.Count == 2 && parts[1]!["image_url"]!["url"]?.ToString() == large, "A 1.5 MB image above the former 1 MB body limit must reach the mock upstream intact.");
     }
+    var plus = Enumerable.Repeat((byte)0xFB, 3008).ToArray(); new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }.CopyTo(plus, 0);
+    string plusImage = "data:image/png;base64," + Convert.ToBase64String(plus);
+    using (var response = await Send(api, Vision(TextPart("描述图片"), ImagePart(plusImage))))
+        Check(plusImage.Contains('+') && response.IsSuccessStatusCode && visionHandler.LastBody?.Contains(plusImage, StringComparison.Ordinal) == true && visionHandler.LastBody.Contains("描述图片", StringComparison.Ordinal) && !visionHandler.LastBody.Contains("\\u", StringComparison.Ordinal), "The upstream body must carry base64 and Chinese text unescaped instead of growing every '+' into \\u002B.");
     var responsesBody = ResponsesUser(new JsonObject { ["type"] = "input_text", ["text"] = "描述图片" }, new JsonObject { ["type"] = "input_image", ["image_url"] = webp });
     using (var response = await Send(api, responsesBody, "responses"))
         Check(response.IsSuccessStatusCode && visionHandler.LastRequest?["messages"]?[1]?["content"]?[1]?["image_url"]?["url"]?.ToString() == webp, "The local Responses endpoint must forward input_image as a Chat image_url part.");
@@ -314,6 +325,7 @@ sealed class FakeBuddy(string provider) : HttpMessageHandler
     public bool? CatalogImages;
     public int Requests, Refreshes, Catalogs;
     public JsonObject? LastRequest;
+    public string? LastBody;
     private bool retried;
     public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private static HttpResponseMessage Json(object value, HttpStatusCode status = HttpStatusCode.OK) => new(status) { Content = new StringContent(JsonSerializer.Serialize(value), Encoding.UTF8, "application/json") };
@@ -337,7 +349,9 @@ sealed class FakeBuddy(string provider) : HttpMessageHandler
         if (Mode == "wait") await Task.Delay(Timeout.InfiniteTimeSpan, cancellation);
         if (Mode == "rate") return Json(new { code = 11135, message = "private upstream error fixture-buddy-access must not be reflected" }, HttpStatusCode.TooManyRequests);
         if (Mode == "unauthorized-once" && !retried) { retried = true; return Json(new { code = 401 }, HttpStatusCode.Unauthorized); }
-        LastRequest = JsonNode.Parse(await request.Content!.ReadAsStringAsync(cancellation))!.AsObject();
+        if (request.Content?.Headers.ContentType?.MediaType != "application/json" || request.Content.Headers.ContentType.CharSet != "utf-8") throw new Exception("The upstream chat body must be declared as UTF-8 JSON.");
+        LastBody = await request.Content.ReadAsStringAsync(cancellation);
+        LastRequest = JsonNode.Parse(LastBody)!.AsObject();
         if (LastRequest.ContainsKey("tool_choice") && LastRequest["tool_choice"] == null) return Json(new { code = 400 }, HttpStatusCode.BadRequest);
         if (LastRequest["stream"]?.GetValue<bool>() != true || LastRequest["messages"] is not JsonArray messages) throw new Exception("Expected native streamed Chat request.");
         if (messages[0]?["role"]?.ToString() != "system") throw new Exception("The upstream requires a leading system message.");

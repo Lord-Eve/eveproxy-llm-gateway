@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using DeepSeekDesktop.Core;
@@ -225,19 +226,29 @@ public sealed class BuddyClient(HttpClient http, Account account, Action<string,
         catch (ArgumentOutOfRangeException) { return false; }
     }
 
+    // The upstream body is written once as UTF-8 and reused if a 401 forces a retry. A string
+    // round trip would copy every base64 image twice more, and the default encoder would
+    // write each '+' of base64 as \u002B; the upstream reads plain JSON, not HTML.
+    private static readonly JsonSerializerOptions UpstreamJson = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
     public async IAsyncEnumerable<JsonObject> EventsAsync(JsonObject request, [EnumeratorCancellation] CancellationToken cancellation)
     {
-        JsonObject body = (JsonObject)request.DeepClone(); body["stream"] = true;
+        // BuddyProtocol already asks for a stream; only another caller's request needs a copy.
+        JsonObject body = request;
+        if (!(request["stream"] is JsonValue flag && flag.TryGetValue<bool>(out bool streaming) && streaming)) { body = (JsonObject)request.DeepClone(); body["stream"] = true; }
+        byte[] content = JsonSerializer.SerializeToUtf8Bytes(body, UpstreamJson);
+        string? model = body["model"]?.GetValue<string>();
         string conversation = Guid.NewGuid().ToString("N");
         using var response = await SendAsync(() =>
         {
-            var message = product.Request(HttpMethod.Post, "/v2/chat/completions", account, false, body["model"]?.GetValue<string>());
+            var message = product.Request(HttpMethod.Post, "/v2/chat/completions", account, false, model);
             message.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
             message.Headers.Add("X-Agent-Purpose", "conversation");
             message.Headers.Add("X-Conversation-ID", conversation);
             message.Headers.Add("X-Conversation-Request-ID", conversation);
             message.Headers.Add("X-Conversation-Message-ID", Guid.NewGuid().ToString("N"));
-            message.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
+            message.Content = new ByteArrayContent(content);
+            message.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
             return message;
         }, cancellation);
         if (!response.IsSuccessStatusCode)

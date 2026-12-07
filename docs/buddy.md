@@ -34,11 +34,12 @@ Chat Completions 的正文与思考可以实时输出，工具调用完整收齐
 ### 图片输入
 
 - 图片只能放在 `user` 消息中：Chat Completions 使用 `image_url` 内容块，Responses 使用 `input_image`。系统、助手和工具结果消息仍只接受文本。
+- 两种写法的字段：Chat 的 `image_url` 内容块只含 `type` 与 `image_url`，`image_url` 可以是 data URL 字符串，也可以是只含 `url`、`detail` 的对象；Responses 的 `input_image` 只含 `type`、`image_url`（直接写 data URL 字符串，不用 Chat 的 `{"url": ...}` 对象）与 `detail`。多余字段或写错位置的 `detail` 会在本机返回 400 并指出字段名，不会被悄悄丢弃。
 - 只接受 base64 data URL，例如 `data:image/png;base64,...`，格式限 PNG、JPEG、WebP；`image/jpg` 按 `image/jpeg` 转发。上游不接受网络图片链接，本程序也不代为下载；`file_id` 引用同样不支持。
 - 发送前在本机解码检查：base64 必须合法，文件头必须与声明的格式一致；单张不超过 10 MB，每次请求最多 20 张、合计不超过 20 MB。客户端每轮会重发完整历史，历史消息里的图片也计入。不合格的请求在本机返回 400，不发给上游，不消耗积分。
 - `detail` 可填 `auto`、`low` 或 `high`。上游没有说明这个字段，因此不转发，由上游按默认分辨率处理。
 - 模型目录明确标注不支持图片（`supportsImages: false`）的模型，会在本机直接拒绝图片；目录没有标注的模型照常转发，由上游判断。`/v1/models` 的 `supports_images` 字段显示目录标注，`null` 表示目录未说明。
-- Buddy 通道的本地请求体上限由 1 MB 提高到 32 MB，其他通道不变。
+- Buddy 通道的本地请求体上限由 1 MB 提高到 32 MB，其他通道不变。除正在发给上游的一个请求外，最多 8 个请求排队，正在上传请求体的也计入；队列已满时在读取请求体之前就返回 429，大请求不会先占用内存再被拒绝。
 
 模拟检查只证明请求格式正确。真实模型能否读懂图片、图片会消耗多少积分，需要登录账号后选支持图片的模型实测。
 

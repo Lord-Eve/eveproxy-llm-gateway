@@ -57,7 +57,7 @@ public sealed class BuddyGateway : ILocalGateway
     private async Task HandleAsync(HttpContext context)
     {
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, lifetime.Token); cancellation.CancelAfter(queueTimeout);
-        bool acquired = false, counted = false;
+        bool acquired = false, counted = false, queued = false;
         try
         {
             if (!await GatewayHost.CheckLocalAccessAsync(context, settings.ApiKey, ready, "Buddy 服务尚未就绪。", "buddy_error", cancellation.Token)) return;
@@ -67,14 +67,19 @@ public sealed class BuddyGateway : ILocalGateway
             }
             bool responses = context.Request.Path == "/v1/responses";
             if (context.Request.Method != "POST" || !responses && context.Request.Path != "/v1/chat/completions") { await ErrorAsync(context, 404, "不支持的接口。", cancellation.Token); return; }
+            // The queue slot is taken before the body is read: a request that would be turned
+            // away does not pay for parsing first, and at most 8 bodies of up to 32 MB are held
+            // here besides the one running upstream.
+            if (Interlocked.Increment(ref waiting) > 8) { Interlocked.Decrement(ref waiting); await ErrorAsync(context, 429, "Buddy 请求队列已满。", cancellation.Token); return; }
+            queued = true;
             using var document = await JsonDocument.ParseAsync(context.Request.Body, cancellationToken: cancellation.Token);
             var input = document.RootElement;
             if (input.ValueKind != JsonValueKind.Object) throw new ArgumentException("请求应为 JSON 对象。");
             bool stream = BuddyProtocol.Streaming(input);
             var request = responses ? BuddyProtocol.Responses(input, models) : BuddyProtocol.Chat(input, models);
             if (Volatile.Read(ref state) == 3) { await ErrorAsync(context, 503, "Buddy 授权已失效，请停止服务并重新登录。", cancellation.Token); return; }
-            if (Interlocked.Increment(ref waiting) > 8) { Interlocked.Decrement(ref waiting); await ErrorAsync(context, 429, "Buddy 请求队列已满。", cancellation.Token); return; }
-            try { await gate.WaitAsync(cancellation.Token); acquired = true; } finally { Interlocked.Decrement(ref waiting); }
+            await gate.WaitAsync(cancellation.Token); acquired = true;
+            Interlocked.Decrement(ref waiting); queued = false;
             // Queuing must not consume the upstream request's execution window.
             cancellation.Token.ThrowIfCancellationRequested();
             cancellation.CancelAfter(requestTimeout);
@@ -122,7 +127,7 @@ public sealed class BuddyGateway : ILocalGateway
             if (counted) log?.Invoke(message);
             try { await ErrorAsync(context, status, message, context.RequestAborted); } catch (Exception failure) when (failure is IOException or OperationCanceledException) { }
         }
-        finally { if (acquired) gate.Release(); }
+        finally { if (queued) Interlocked.Decrement(ref waiting); if (acquired) gate.Release(); }
     }
 
     private static Task ErrorAsync(HttpContext context, int status, string message, CancellationToken cancellation) =>
