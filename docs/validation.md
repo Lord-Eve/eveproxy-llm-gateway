@@ -1,5 +1,18 @@
 # 验证记录
 
+## v1.2.2 DeepAI Code 出口被拒状态
+
+2026-12-07，PR Lord-Eve/eveproxy-llm-gateway#21 压缩合并后，main 的内容与该 PR 的最后提交 `888657f` 完全相同，该提交通过 GitHub Actions（[CI 记录](https://github.com/Lord-Eve/eveproxy-llm-gateway/actions/runs/47800406238)）。`windows-latest` 上通过的检查：
+
+- 208 项核心检查，新增：`blocked` 计数的解析、「出口网络被拒」标题与不提登录的说明、出口被拒时仍允许测试，以及不带 `blocked` 字段的旧状态保持原有判断。
+- 197 项 DeepAI Code 检查，新增：`401 not_available` 计为出口被拒而不是凭据失效或普通错误，提示说明账号未失效；换出口后下一次请求成功并清除出口被拒。
+- 323 项 Buddy 检查、224 项 WPF 界面检查、15 项 Windows 原生检查、18 项引擎契约检查、100 项清言网关检查、53 项 Grok 检查、33 项发布流程场景、38 项更新检查。
+- 336 项端到端界面检查；三个组件包合起来与完整包逐文件一致，共 737 个文件（程序 109、运行时 625、引擎 3）。
+
+`ubuntu-latest` 上通过的检查：Lean 4.36.0 检查 80 条定理，其中 35 条针对提取的事实；8 个 TLC 模型配置。
+
+真实环境：用户使用 v1.2.1 时，在 Clash TUN 模式下经机房节点遇到 `not_available`；在本机用独立的测试代理实例逐一测试机场 49 个节点，仅 4 个通过（香港 HKBN、HGC，乌克兰 Vik，WARP）。为 `deepai.org` 指定香港节点后，用户用 EveProxy 实测 DeepAI Code 对话成功。新状态提示在真实被拒时的显示效果未单独截图验收。
+
 ## v1.2.1 DeepAI Code 车道 9 与图片输入
 
 2026-12-07，PR Lord-Eve/eveproxy-llm-gateway#20 压缩合并后，main 的内容与该 PR 的最后提交 `40aaa0d` 完全相同，该提交通过 GitHub Actions（[CI 记录](https://github.com/Lord-Eve/eveproxy-llm-gateway/actions/runs/47786563435)）。`windows-latest` 上通过的检查：
