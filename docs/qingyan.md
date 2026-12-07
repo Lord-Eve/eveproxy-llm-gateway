@@ -49,4 +49,4 @@
 
 协议实现参考固定版本的 [Lequait/dsh-glm-web](https://github.com/Lequait/dsh-glm-web/tree/a774779de6d06017ec606b82dde1e51f26e4e3fe) 及社区对清言全文快照、会话续接的公开经验，在 C# 中独立编写，强制本地 API Key 鉴权并仅绑定 `127.0.0.1`。
 
-仓库内 `dotnet run --project tests/DeepSeekDesktop.GatewayChecks -c Release` 包含 98 项模拟清言上游与工具闭环检查。用户已确认清言日常对话与外部工具调用跑通；会话续接与极端高峰期表现仍需按个人账号实测。
+仓库内 `dotnet run --project tests/EveProxy.GatewayChecks -c Release` 包含 98 项模拟清言上游与工具闭环检查。用户已确认清言日常对话与外部工具调用跑通；会话续接与极端高峰期表现仍需按个人账号实测。

@@ -1,5 +1,11 @@
 # 更新记录
 
+## 1.3.0 — 2026-12-07
+
+- 正式改名为 EveProxy：程序改为 `EveProxy.exe` 与 `EveProxy.Updater.exe`，发布包改为 `EveProxy-{版本}-win-x64*.zip`，源码项目、命名空间与检查项目同步改名。从 1.2.3 过渡版在软件内更新时，软件目录中旧的 `DeepSeekDesktop.exe` 与 `DeepSeekDesktop.Updater.exe` 在同一次安装中移除，软件目录 `source\src\` 下随附的旧名源码目录也一并清理：先备份，新版启动失败时随回滚恢复，并重新启动恢复后的旧版程序。指向 `DeepSeekDesktop.exe` 的快捷方式、任务栏固定和开机启动脚本需要改指向 `EveProxy.exe`。
+- 1.2.2 及更早版本需要先在软件内更新到 1.2.3 过渡版，再更新到本版本。发布流程会拦截带有 `DeepSeekDesktop-*` 旧名资产的 EveProxy 版本，避免旧版跳过过渡版。
+- 测试用数据目录环境变量改为 `EVEPROXY_DATA_DIR`，旧名 `DEEPSEEK_DESKTOP_DATA_DIR` 仍然有效。单实例锁名与 CodeBuddy / WorkBuddy 请求头 `X-DeepSeekDesktop-Version` 保持不变，前者让新旧版本不会同时操作同一份数据，后者不改变上游看到的协议。
+
 ## 1.2.3 — 2026-12-07
 
 - 改名过渡版：发布包、可执行文件名仍为 `DeepSeekDesktop`，下一个版本起统一改为 `EveProxy`（`EveProxy-{版本}-win-x64*.zip`、`EveProxy.exe`、`EveProxy.Updater.exe`）。1.2.2 及更早版本只识别旧名发布包，因此在软件内检查更新时最高只会看到本版本，无论之后发布到多高的版本号；装上本版本后，它同时识别新旧两种名称，可以正常找到并安装最新的 EveProxy 版本。

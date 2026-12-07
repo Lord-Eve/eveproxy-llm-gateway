@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+ <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0-windows</TargetFramework><EnableWindowsTargeting>true</EnableWindowsTargeting><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup>
+ <ItemGroup>
+  <PackageReference Include="FlaUI.UIA3" Version="5.0.0" />
+  <ProjectReference Include="../../src/EveProxy.Core/EveProxy.Core.csproj"/>
+  <!-- Builds the desktop that the checks drive by default; nothing of it is loaded into this process. -->
+  <ProjectReference Include="../../src/EveProxy/EveProxy.csproj" ReferenceOutputAssembly="false"/>
+  <Compile Include="../../src/EveProxy/PrivateStorage.cs" Link="PrivateStorage.cs"/>
+ </ItemGroup>
+</Project>

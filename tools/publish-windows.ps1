@@ -6,55 +6,55 @@ $updaterOutput = $null
 Push-Location $repoRoot
 try {
     if ($env:OS -ne 'Windows_NT') { throw 'Build this package on Windows.' }
-    $version = ([xml](Get-Content 'src/DeepSeekDesktop/DeepSeekDesktop.csproj' -Raw)).Project.PropertyGroup.Version | Where-Object { $_ }
+    $version = ([xml](Get-Content 'src/EveProxy/EveProxy.csproj' -Raw)).Project.PropertyGroup.Version | Where-Object { $_ }
     if ($ExpectedVersion -and $ExpectedVersion -ne $version) { throw 'Tag and project version do not match.' }
     if (!(Select-String -Path CHANGELOG.md -Pattern ('^## ' + [regex]::Escape($version) + ' '))) { throw 'Missing changelog section for this version.' }
     if ((Test-Path 'docs/releases') -and !(Test-Path ('docs/releases/v' + $version + '.md'))) { throw 'Missing release notes for this version.' }
-    $updaterVersion = ([xml](Get-Content 'src/DeepSeekDesktop.Updater/DeepSeekDesktop.Updater.csproj' -Raw)).Project.PropertyGroup.Version
+    $updaterVersion = ([xml](Get-Content 'src/EveProxy.Updater/EveProxy.Updater.csproj' -Raw)).Project.PropertyGroup.Version
     if ($updaterVersion -ne $version) { throw 'Updater and desktop version do not match.' }
     & (Join-Path $PSScriptRoot 'prepare-engine.ps1')
     & (Join-Path $PSScriptRoot 'prepare-runtime.ps1')
     $runtimeSource = Join-Path $repoRoot 'artifacts/runtime'
     $updaterOutput = Join-Path $repoRoot 'artifacts/updater'
     if (Test-Path $updaterOutput) { Remove-Item $updaterOutput -Recurse -Force }
-    dotnet publish src/DeepSeekDesktop.Updater/DeepSeekDesktop.Updater.csproj -c Release -r win-x64 -p:SelfContained=true -p:PublishSingleFile=true -p:PublishTrimmed=true -p:TrimMode=full -p:EnableCompressionInSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:InvariantGlobalization=true -p:DebuggerSupport=false -p:EventSourceSupport=false -p:EnableUnsafeBinaryFormatterSerialization=false -p:HttpActivityPropagationSupport=false -p:MetadataUpdaterSupport=false -p:UseSystemResourceKeys=true --disable-build-servers -m:1 -o $updaterOutput
+    dotnet publish src/EveProxy.Updater/EveProxy.Updater.csproj -c Release -r win-x64 -p:SelfContained=true -p:PublishSingleFile=true -p:PublishTrimmed=true -p:TrimMode=full -p:EnableCompressionInSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:InvariantGlobalization=true -p:DebuggerSupport=false -p:EventSourceSupport=false -p:EnableUnsafeBinaryFormatterSerialization=false -p:HttpActivityPropagationSupport=false -p:MetadataUpdaterSupport=false -p:UseSystemResourceKeys=true --disable-build-servers -m:1 -o $updaterOutput
     if ($LASTEXITCODE -ne 0) { throw 'Updater publish failed.' }
-    $publishedUpdater = Join-Path $updaterOutput 'DeepSeekDesktop.Updater.exe'
+    $publishedUpdater = Join-Path $updaterOutput 'EveProxy.Updater.exe'
     # Local packaging may reuse checks already completed for the current changes. Extracted Corresponding Source omits test suites; CI never skips checks.
-    if (!$SkipValidatedChecks -and (Test-Path 'tests/DeepSeekDesktop.Checks/DeepSeekDesktop.Checks.csproj')) {
+    if (!$SkipValidatedChecks -and (Test-Path 'tests/EveProxy.Checks/EveProxy.Checks.csproj')) {
         if (!(Get-Command python -ErrorAction SilentlyContinue)) { throw 'Python 3.11+ is required for protocol checks.' }
         $fixturePath = Join-Path ([IO.Path]::GetTempPath()) ('deepseek-fixture-' + [Guid]::NewGuid().ToString('N') + '.toml')
-        dotnet run --project tests/DeepSeekDesktop.Checks -c Release -- --fixture $fixturePath
+        dotnet run --project tests/EveProxy.Checks -c Release -- --fixture $fixturePath
         if ($LASTEXITCODE -ne 0) { throw 'Core checks failed.' }
         if (!$SkipNativeChecks) {
-            dotnet run --project tests/DeepSeekDesktop.WindowsChecks -c Release
+            dotnet run --project tests/EveProxy.WindowsChecks -c Release
             if ($LASTEXITCODE -ne 0) { throw 'Native Windows checks failed.' }
         }
         python tests/engine_contract.py --engine engine/ds-free-api.exe --config $fixturePath
         if ($LASTEXITCODE -ne 0) { throw 'Real-engine protocol checks failed.' }
-        dotnet run --project tests/DeepSeekDesktop.GatewayChecks -c Release
+        dotnet run --project tests/EveProxy.GatewayChecks -c Release
         if ($LASTEXITCODE -ne 0) { throw 'Qingyan gateway checks failed.' }
-        dotnet run --project tests/DeepSeekDesktop.GrokChecks -c Release
+        dotnet run --project tests/EveProxy.GrokChecks -c Release
         if ($LASTEXITCODE -ne 0) { throw 'Grok OAuth and protocol checks failed.' }
-        dotnet run --project tests/DeepSeekDesktop.BuddyChecks -c Release
+        dotnet run --project tests/EveProxy.BuddyChecks -c Release
         if ($LASTEXITCODE -ne 0) { throw 'CodeBuddy and WorkBuddy protocol checks failed.' }
-        dotnet run --project tests/DeepSeekDesktop.DeepAiChecks -c Release
+        dotnet run --project tests/EveProxy.DeepAiChecks -c Release
         if ($LASTEXITCODE -ne 0) { throw 'DeepAI Code OAuth and protocol checks failed.' }
-        dotnet run --project tests/DeepSeekDesktop.UiChecks -c Release
+        dotnet run --project tests/EveProxy.UiChecks -c Release
         if ($LASTEXITCODE -ne 0) { throw 'WPF UI checks failed.' }
-        dotnet run --project tests/DeepSeekDesktop.UpdateChecks -c Release -- --updater $publishedUpdater
+        dotnet run --project tests/EveProxy.UpdateChecks -c Release -- --updater $publishedUpdater
         if ($LASTEXITCODE -ne 0) { throw 'Update install and rollback checks failed.' }
     }
-    $packageName = 'DeepSeekDesktop-' + $version + '-win-x64'
+    $packageName = 'EveProxy-' + $version + '-win-x64'
     $outputDir = Join-Path $repoRoot ('dist/' + $packageName)
     if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($outputDir)) -ne [IO.Path]::GetFullPath((Join-Path $repoRoot 'dist'))) { throw 'Package output must stay in this workspace dist directory.' }
     if ((Test-Path $outputDir) -and ((Get-Item -LiteralPath $outputDir).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Package output cannot be a directory link.' }
     if (Test-Path $outputDir) { Remove-Item $outputDir -Recurse -Force }
     # Framework-dependent single file that only looks for .NET in the private runtime\ folder beside it, so it never
     # runs on a machine-wide installation; the self-contained updater can therefore replace that runtime.
-    dotnet publish src/DeepSeekDesktop/DeepSeekDesktop.csproj -c Release -r win-x64 -p:SelfContained=false -p:PublishSingleFile=true -p:AppHostDotNetSearch=AppRelative -p:AppHostRelativeDotNet=runtime -p:DebuggerSupport=false -p:EnableUnsafeBinaryFormatterSerialization=false -p:MetadataUpdaterSupport=false --disable-build-servers -m:1 -o $outputDir
+    dotnet publish src/EveProxy/EveProxy.csproj -c Release -r win-x64 -p:SelfContained=false -p:PublishSingleFile=true -p:AppHostDotNetSearch=AppRelative -p:AppHostRelativeDotNet=runtime -p:DebuggerSupport=false -p:EnableUnsafeBinaryFormatterSerialization=false -p:MetadataUpdaterSupport=false --disable-build-servers -m:1 -o $outputDir
     if ($LASTEXITCODE -ne 0) { throw 'Desktop publish failed.' }
-    $publishedVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $outputDir 'DeepSeekDesktop.exe'))
+    $publishedVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $outputDir 'EveProxy.exe'))
     if ($publishedVersion.ProductVersion.Split('+')[0] -ne $version -or $publishedVersion.FileVersion -ne ($version + '.0')) {
         throw 'Published executable and project version do not match.'
     }
@@ -99,13 +99,13 @@ try {
         New-Item (Join-Path $sourceDir 'docs/releases') -ItemType Directory -Force | Out-Null
         Copy-Item $releaseNote (Join-Path $sourceDir $releaseNote)
     }
-    if (!$SkipValidatedChecks -and (Test-Path 'tests/DeepSeekDesktop.E2E/DeepSeekDesktop.E2E.csproj')) {
+    if (!$SkipValidatedChecks -and (Test-Path 'tests/EveProxy.E2E/EveProxy.E2E.csproj')) {
         # Drive the assembled package itself through UI Automation; the checks must leave its files untouched.
         $packageFiles = @(Get-ChildItem $outputDir -Recurse -File | ForEach-Object { $_.FullName.Substring($outputDir.Length) + '|' + $_.Length })
-        $e2eArguments = @('--app', (Join-Path $outputDir 'DeepSeekDesktop.exe'))
+        $e2eArguments = @('--app', (Join-Path $outputDir 'EveProxy.exe'))
         # The clipboard is only written on CI runners, never on a developer's desktop.
         if ($env:GITHUB_ACTIONS -eq 'true') { $e2eArguments += '--clipboard' }
-        dotnet run --project tests/DeepSeekDesktop.E2E -c Release -- @e2eArguments
+        dotnet run --project tests/EveProxy.E2E -c Release -- @e2eArguments
         if ($LASTEXITCODE -ne 0) { throw 'End-to-end UI checks failed.' }
         $checkedFiles = @(Get-ChildItem $outputDir -Recurse -File | ForEach-Object { $_.FullName.Substring($outputDir.Length) + '|' + $_.Length })
         if (Compare-Object $packageFiles $checkedFiles) { throw 'End-to-end UI checks changed the package directory.' }
@@ -144,9 +144,9 @@ try {
     }
     $manifestPath = $outputDir + '.manifest.json'
     [IO.File]::WriteAllText($manifestPath, ([ordered]@{ version = $version; components = $manifestComponents } | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
-    if (!$SkipValidatedChecks -and (Test-Path 'tests/DeepSeekDesktop.UpdateChecks/DeepSeekDesktop.UpdateChecks.csproj')) {
+    if (!$SkipValidatedChecks -and (Test-Path 'tests/EveProxy.UpdateChecks/EveProxy.UpdateChecks.csproj')) {
         # The split assets must parse with the client's own code and rebuild exactly the full package.
-        dotnet run --project tests/DeepSeekDesktop.UpdateChecks -c Release -- --release (Join-Path $repoRoot 'dist') $version
+        dotnet run --project tests/EveProxy.UpdateChecks -c Release -- --release (Join-Path $repoRoot 'dist') $version
         if ($LASTEXITCODE -ne 0) { throw 'Split update assets do not match the full package.' }
     }
     Write-Host ('Package: ' + $zipPath)

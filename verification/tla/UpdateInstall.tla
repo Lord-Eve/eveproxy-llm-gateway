@@ -5,7 +5,7 @@
 (*   old desktop  MainWindow.Updates.cs: after UpdateService.PrepareAsync    *)
 (*                verified and staged the package, it launches the staged  *)
 (*                updater and quits (QuitAsync).                           *)
-(*   updater      DeepSeekDesktop.Updater/Program.cs: waits up to 90 s for *)
+(*   updater      EveProxy.Updater/Program.cs: waits up to 90 s for *)
 (*                the old desktop, then UpdatePackage.InstallAsync backs up *)
 (*                every file it will overwrite, replaces the package files *)
 (*                one by one (atomic rename after lock retries), starts    *)
@@ -265,7 +265,7 @@ NewDies ==
 (* User                                                                    *)
 (***************************************************************************)
 
-\* Double-clicking DeepSeekDesktop.exe while no desktop runs: it starts from whatever is on disk.
+\* Double-clicking EveProxy.exe while no desktop runs: it starts from whatever is on disk.
 UserLaunch ==
     /\ UserMayLaunch
     /\ manual = "none" /\ old = "exited" /\ newApp \in {"none", "dead"} /\ upd # "done"

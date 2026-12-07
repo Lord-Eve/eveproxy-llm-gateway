@@ -8,10 +8,10 @@ import EveProxy.Architecture.Model
 namespace EveProxy.Architecture.Rules
 open EveProxy.Architecture
 
-def core : String := "DeepSeekDesktop.Core"
-def gateway : String := "DeepSeekDesktop.Gateway"
-def updater : String := "DeepSeekDesktop.Updater"
-def desktop : String := "DeepSeekDesktop"
+def core : String := "EveProxy.Core"
+def gateway : String := "EveProxy.Gateway"
+def updater : String := "EveProxy.Updater"
+def desktop : String := "EveProxy"
 
 /-- Design layers. Core is the platform-free domain (settings, TOML, JWT, redaction, update plans). Gateway
     (protocol adapters and the loopback HTTP host) and Updater (standalone file replacement) build only on

@@ -296,16 +296,16 @@ def listeners() -> list[dict]:
                 else:
                     address = args[0] if args and args[0] else api
                 sites.append({"file": rel, "api": api, "address": address})
-    settings = read("src/DeepSeekDesktop.Core/Settings.cs")
+    settings = read("src/EveProxy.Core/Settings.cs")
     m = re.search(r'\[server\]\\nhost = \\"([^\\"]*)\\"', settings)
     host = m.group(1) if m else "not found"
-    sites.append({"file": "src/DeepSeekDesktop.Core/Settings.cs", "api": "engine.toml [server] host",
+    sites.append({"file": "src/EveProxy.Core/Settings.cs", "api": "engine.toml [server] host",
                   "address": "loopback" if host == "127.0.0.1" else host})
     return sites
 
 
 def admission() -> list[tuple[str, int]]:
-    body = member_body(read("src/DeepSeekDesktop.Gateway/GatewayInfrastructure.cs"),
+    body = member_body(read("src/EveProxy.Gateway/GatewayInfrastructure.cs"),
                        r"\bTask<bool> CheckLocalAccessAsync\(", "CheckLocalAccessAsync")
     order = []
     for m in re.finditer(r"if \((.*?)\)\s*\{\s*await OpenAiSse\.WriteErrorAsync\(context, (\d+),", squash(body)):
@@ -325,7 +325,7 @@ REQUEST_USES = [r"context\.Request\.", r"context\.Response\.", r"\bErrorAsync\("
 
 def gateway_handlers() -> list[dict]:
     handlers = []
-    for path in sorted((ROOT / "src" / "DeepSeekDesktop.Gateway").glob("*.cs")):
+    for path in sorted((ROOT / "src" / "EveProxy.Gateway").glob("*.cs")):
         text = path.read_text(encoding="utf-8-sig")
         for cls in re.findall(r"\bclass (\w+)\s*:\s*ILocalGateway\b", mask(text)):
             try:
@@ -360,7 +360,7 @@ def _call_end(masked: str, start: int) -> int:
 
 
 def engine_requests() -> list[dict]:
-    text = read("src/DeepSeekDesktop/EngineHost.cs")
+    text = read("src/EveProxy/EngineHost.cs")
     requests = []
     for m in re.finditer(r"\bRequest\(HttpMethod\.\w+,", mask(text)):
         args = call_args(text, m.start() + len("Request"))
@@ -371,15 +371,15 @@ def engine_requests() -> list[dict]:
 
 
 def engine_config() -> dict:
-    settings = read("src/DeepSeekDesktop.Core/Settings.cs")
-    engine = read("src/DeepSeekDesktop/EngineHost.cs")
+    settings = read("src/EveProxy.Core/Settings.cs")
+    engine = read("src/EveProxy/EngineHost.cs")
     cors = re.search(r"cors_origins = \[([^\]]*)\]", settings)
     password = re.search(r'password_hash = \\"([^\\"]*)\\"', settings)
     secret = re.search(r"secret = Convert\.ToHexString\(RandomNumberGenerator\.GetBytes\((\d+)\)\)", squash(engine))
     key = re.search(r'NewKey\(\) => "[^"]*" \+ Convert\.ToHexString\(RandomNumberGenerator\.GetBytes\((\d+)\)\)', squash(settings))
     jwt_mapping = re.search(r'AuthenticationHeaderValue\("Bearer", admin \? AdminToken\.Create\(secret\) : active\.ApiKey\)', squash(engine))
     admin_routes = []
-    for path in sorted((ROOT / "src" / "DeepSeekDesktop.Gateway").glob("*.cs")):
+    for path in sorted((ROOT / "src" / "EveProxy.Gateway").glob("*.cs")):
         admin_routes += [s for s in re.findall(r'"(/admin[^"]*)"', path.read_text(encoding="utf-8-sig"))]
     return {
         "corsOrigins": [v.strip() for v in cors.group(1).split(",") if v.strip()] if cors else ["not found"],
@@ -394,11 +394,11 @@ def engine_config() -> dict:
 # --------------------------------------------------------------------------- update facts
 
 def update_guards() -> dict:
-    package = read("src/DeepSeekDesktop.Core/UpdatePackage.cs")
-    service = read("src/DeepSeekDesktop/UpdateService.cs")
-    updater = read("src/DeepSeekDesktop.Updater/Program.cs")
-    storage = read("src/DeepSeekDesktop/PrivateStorage.cs")
-    engine = read("src/DeepSeekDesktop/EngineHost.cs")
+    package = read("src/EveProxy.Core/UpdatePackage.cs")
+    service = read("src/EveProxy/UpdateService.cs")
+    updater = read("src/EveProxy.Updater/Program.cs")
+    storage = read("src/EveProxy/PrivateStorage.cs")
+    engine = read("src/EveProxy/EngineHost.cs")
     within = squash(member_body(package, r"\bbool Within\(", "Within"))
     validate = squash(member_body(package, r"\bvoid ValidateInstall\(", "ValidateInstall"))
     rejected = re.search(r"if \((.*)\) throw new IOException\(", validate)
@@ -455,8 +455,8 @@ def expand_alternatives(alternatives: str) -> list[str]:
 
 
 def zip_rules() -> dict:
-    package = read("src/DeepSeekDesktop.Core/UpdatePackage.cs")
-    manifest = squash(read("src/DeepSeekDesktop.Core/UpdateManifest.cs"))
+    package = read("src/EveProxy.Core/UpdatePackage.cs")
+    manifest = squash(read("src/EveProxy.Core/UpdateManifest.cs"))
     entries = squash(member_body(package, r"\bList<\(ZipArchiveEntry Entry, string Relative\)> ReadEntries\(", "ReadEntries"))
     relative = squash(member_body(package, r"\bvoid CheckRelative\(", "CheckRelative"))
     # Every path that reaches the file system goes through CheckRelative: the entries of the full package and of

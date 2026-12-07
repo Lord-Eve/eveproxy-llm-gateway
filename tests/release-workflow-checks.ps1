@@ -25,7 +25,7 @@ function Get-WorkflowScript([string]$Name) {
 
 $checkScript = Get-WorkflowScript 'Check existing release'
 $publishScript = Get-WorkflowScript 'Publish release'
-$package = 'DeepSeekDesktop-0.4.1-win-x64'
+$package = 'EveProxy-0.4.1-win-x64'
 $zipName = "$package.zip"
 $hashName = "$zipName.sha256"
 $manifestName = "$package.manifest.json"
@@ -43,7 +43,7 @@ function New-Component([string]$Path, [hashtable]$Files) {
         }
     } finally { $archive.Dispose() }
 }
-$componentFiles = @{ app = @{ 'DeepSeekDesktop.exe' = 'app' }; runtime = @{ 'runtime/host/fxr/10.0.15/hostfxr.dll' = 'fxr' }; engine = @{ 'engine/ds-free-api.exe' = 'engine' } }
+$componentFiles = @{ app = @{ 'EveProxy.exe' = 'app' }; runtime = @{ 'runtime/host/fxr/10.0.15/hostfxr.dll' = 'fxr' }; engine = @{ 'engine/ds-free-api.exe' = 'engine' } }
 function Get-TextHash([string]$Text) { Get-Hash ([Text.Encoding]::UTF8.GetBytes($Text)) }
 # Full packages as bytes. A rebuild has the same files in different ZIP bytes (here: other separators and compression,
 # as Compress-Archive in Windows PowerShell writes `\`); a different build has different files.
@@ -63,7 +63,7 @@ $packageFiles = @{}
 foreach ($component in $componentFiles.Values) { foreach ($name in $component.Keys) { $packageFiles[$name] = $component[$name] } }
 $localBytes = New-ZipBytes $packageFiles '\' ([IO.Compression.CompressionLevel]::Optimal)
 $remoteBytes = New-ZipBytes $packageFiles '/' ([IO.Compression.CompressionLevel]::NoCompression)
-$differentFiles = @{} + $packageFiles; $differentFiles['DeepSeekDesktop.exe'] = 'an earlier build'
+$differentFiles = @{} + $packageFiles; $differentFiles['EveProxy.exe'] = 'an earlier build'
 $differentBytes = New-ZipBytes $differentFiles '/' ([IO.Compression.CompressionLevel]::NoCompression)
 function Get-Hash([byte[]]$Bytes) {
     $sha = [Security.Cryptography.SHA256]::Create()
@@ -123,8 +123,10 @@ function Invoke-Scenario {
         }
         $localManifest = $manifest | ConvertTo-Json -Depth 5
         [IO.File]::WriteAllText((Join-Path $tempRoot "dist/$manifestName"), $localManifest)
+        # An EveProxy source checkout: the workflow names the packages after it.
+        New-Item 'src/EveProxy' -ItemType Directory -Force | Out-Null
         if (!$SplitBuild) { Remove-Item (Join-Path $tempRoot "dist/$package-*.zip"), (Join-Path $tempRoot "dist/$manifestName") }
-        else { New-Item 'src/DeepSeekDesktop.Core' -ItemType Directory -Force | Out-Null; [IO.File]::WriteAllText((Join-Path $tempRoot 'src/DeepSeekDesktop.Core/UpdateManifest.cs'), '// split updates') }
+        else { New-Item 'src/EveProxy.Core' -ItemType Directory -Force | Out-Null; [IO.File]::WriteAllText((Join-Path $tempRoot 'src/EveProxy.Core/UpdateManifest.cs'), '// split updates') }
         if (!$PublishedManifest) { $PublishedManifest = $localManifest }
         $uploadCalls = [Collections.Generic.List[object]]::new()
         $httpCalls = [Collections.Generic.List[string]]::new()
@@ -161,7 +163,7 @@ function Invoke-Scenario {
                         [IO.File]::WriteAllText((Join-Path $directory $manifestName), $PublishedManifest)
                     } elseif ($pattern -in $componentNames) {
                         $component = $pattern.Substring($package.Length + 1).Replace('.zip', '')
-                        $files = if ($PublishedComponentDiffers) { @{ 'DeepSeekDesktop.exe' = 'an earlier build' } } else { $componentFiles[$component] }
+                        $files = if ($PublishedComponentDiffers) { @{ 'EveProxy.exe' = 'an earlier build' } } else { $componentFiles[$component] }
                         New-Component (Join-Path $directory $pattern) $files
                     } else { throw 'Unexpected download.' }
                     $global:LASTEXITCODE = $DownloadExit
@@ -194,6 +196,9 @@ function Invoke-Scenario {
 Invoke-Scenario 'New tag needs a build' $checkScript @(404) {
     Assert ((Get-Content $env:GITHUB_OUTPUT -Raw).Trim() -eq 'complete=false') 'New release skipped.'
 }
+Invoke-Scenario 'EveProxy release with a legacy-named package is refused' $checkScript @((New-Release @($zipName, 'DeepSeekDesktop-0.4.1-win-x64.zip'))) {
+    Assert ($ghCalls.Count -eq 0) 'A refused release was modified.'
+} -ExpectedError 'carries DeepSeekDesktop-named assets'
 Invoke-Scenario 'Complete release skips the entire build' $checkScript @((New-Release $allNames)) {
     Assert ((Get-Content $env:GITHUB_OUTPUT -Raw).Trim() -eq 'complete=true') 'Complete release was not skipped.'
     Assert ($ghCalls.Count -eq 0) 'Complete release was modified.'
@@ -226,6 +231,9 @@ Invoke-Scenario 'Concurrent creation is recovered without another upload' $publi
     Assert ($ghCalls.Count -eq 1 -and $ghCalls[0][1] -eq 'create') 'Concurrent publication was not recovered.'
     Assert ($global:LASTEXITCODE -eq 0) 'Recovered creation left a failing native exit code for the Actions runner.'
 } -CreateExit 1
+Invoke-Scenario 'Legacy-named asset uploaded during the build is refused at publish time' $publishScript @((New-Release @($zipName, 'DeepSeekDesktop-0.4.1-win-x64-app.zip'))) {
+    Assert ($ghCalls.Count -eq 0) 'A refused release was modified.'
+} -ExpectedError 'carries DeepSeekDesktop-named assets'
 Invoke-Scenario 'Creation failure remains a real failure' $publishScript @(404, 404) {} -CreateExit 1 -ExpectedError 'Release publication failed.'
 Invoke-Scenario 'Release missing every asset gets all six, manifest last' $publishScript @((New-Release)) {
     Assert ($uploaded.Count -eq 6 -and @($allNames | Where-Object { !$uploaded.ContainsKey($_) }).Count -eq 0) 'Missing assets not uploaded.'
@@ -255,7 +263,7 @@ Invoke-Scenario 'A missing full package is restored next to matching split asset
 }
 Invoke-Scenario 'A missing full package is refused when the rebuild disagrees with the published manifest' $publishScript @((New-Release $splitNames)) {
     Assert ($uploaded.Count -eq 0) 'A full package with a different app was published next to the split assets.'
-} -PublishedManifest '{"version":"0.4.1","components":{"app":{"files":{"DeepSeekDesktop.exe":"00"}},"runtime":{"files":{}},"engine":{"files":{}}}}' -ExpectedError 'does not match the published manifest'
+} -PublishedManifest '{"version":"0.4.1","components":{"app":{"files":{"EveProxy.exe":"00"}},"runtime":{"files":{}},"engine":{"files":{}}}}' -ExpectedError 'does not match the published manifest'
 Invoke-Scenario 'A tag built before split updates publishes only the full package' $publishScript @((New-Release @($zipName))) {
     Assert ($uploaded.Count -eq 1 -and $uploaded.ContainsKey($hashName)) 'Only the missing checksum of a pre-split tag should be uploaded.'
 } -SplitBuild $false
@@ -282,5 +290,5 @@ Invoke-Scenario 'Empty existing asset is preserved for review' $publishScript @(
 Invoke-Scenario 'Publish permission error cannot create a new release' $publishScript @(403) {
     Assert ($ghCalls.Count -eq 0) 'API permission error reached a mutation.'
 } -ExpectedError 'HTTP 403'
-Write-Host 'PASS: 33 release workflow scenarios (mock GitHub only; no real assets or credentials)'
+Write-Host 'PASS: 35 release workflow scenarios (mock GitHub only; no real assets or credentials)'
 $global:LASTEXITCODE = 0

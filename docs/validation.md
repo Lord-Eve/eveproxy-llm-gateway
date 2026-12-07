@@ -1,5 +1,17 @@
 # 验证记录
 
+## v1.3.0 EveProxy 正式改名
+
+2026-12-07，PR Lord-Eve/eveproxy-llm-gateway#23 合并前在本机 Windows 11 上清空编译输出后全新构建，并在 GitHub Actions 上通过同一提交的 CI。
+
+- 219 项核心检查，新增：在 1.2.3 的旧名安装上安装 EveProxy，成功时移除旧程序与 `source/src` 下的旧名源码目录（空目录一并移除，`source/vendor` 不动），失败时全部恢复，且更新器按磁盘上实际存在的程序重启恢复后的旧版。
+- 24 项 Windows 原生检查，新增：只设置旧环境变量 `DEEPSEEK_DESKTOP_DATA_DIR` 时仍然生效且不迁移；同时设置时以 `EVEPROXY_DATA_DIR` 为准。检查入口清除宿主残留的旧变量。
+- 38 项更新检查：真实更新器进程从旧名安装启动 `EveProxy.exe`，确认就绪后移除 `DeepSeekDesktop.exe` 与旧更新器。
+- 35 项发布流程场景，新增：EveProxy 版本带 `DeepSeekDesktop-*` 资产时，检查阶段与发布阶段都会拒绝。
+- 其余既有检查、Lean 证明与 TLC 模型检查全部通过。
+
+真实环境：从 1.2.3 软件内更新到本版本，待两个版本发布后在本机确认。
+
 ## v1.2.3 EveProxy 改名过渡版
 
 2026-12-07，PR Lord-Eve/eveproxy-llm-gateway#22 的提交 `7018be5` 通过 GitHub Actions（[CI 记录](https://github.com/Lord-Eve/eveproxy-llm-gateway/actions/runs/47806382855)）。版本号与说明随后在同一分支更新，合并前再次通过 CI。

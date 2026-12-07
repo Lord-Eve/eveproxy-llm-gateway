@@ -51,11 +51,13 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $tag = $env:RELEASE_TAG
           if ($tag -notmatch '^v\d+\.\d+\.\d+$') { throw 'Expected an existing numeric version tag.' }
-          $package = "DeepSeekDesktop-$($tag.Substring(1))-win-x64"
+          # Tags from before the EveProxy rename build DeepSeekDesktop-named packages.
+          $product = if (Test-Path 'src/EveProxy') { 'EveProxy' } else { 'DeepSeekDesktop' }
+          $package = "$product-$($tag.Substring(1))-win-x64"
           # The full package and its checksum, then the split update: three component packages and their manifest.
           # Tags from before split updates package only the first two.
           $expected = @("$package.zip", "$package.zip.sha256")
-          if (Test-Path 'src/DeepSeekDesktop.Core/UpdateManifest.cs') { $expected += @("$package-app.zip", "$package-runtime.zip", "$package-engine.zip", "$package.manifest.json") }
+          if ((Test-Path 'src/EveProxy.Core/UpdateManifest.cs') -or (Test-Path 'src/DeepSeekDesktop.Core/UpdateManifest.cs')) { $expected += @("$package-app.zip", "$package-runtime.zip", "$package-engine.zip", "$package.manifest.json") }
           $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
           $uri = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/releases/tags/$tag"
           $release = $null
@@ -65,6 +67,11 @@ jobs:
             if ([int]$_.Exception.Response.StatusCode -ne 404) { throw }
           }
           if ($release -and $release.draft) { throw "Release $tag is a draft; review it before publishing." }
+          # Builds up to 1.2.2 find only DeepSeekDesktop-named packages, and only through them reach the rename bridge.
+          # A legacy-named package on an EveProxy release would offer them a version they cannot install.
+          if ($product -eq 'EveProxy' -and $release -and @($release.assets | Where-Object { $_.name -like 'DeepSeekDesktop-*' }).Count) {
+            throw "Release $tag carries DeepSeekDesktop-named assets; EveProxy releases must publish EveProxy names only."
+          }
           $complete = $false
           if ($release) {
             $names = @($release.assets | Where-Object { $_.size -gt 0 } | ForEach-Object { $_.name })
@@ -110,7 +117,9 @@ jobs:
           $tag = $env:RELEASE_TAG
           $notes = "docs/releases/$tag.md"
           if (!(Test-Path $notes)) { throw "Missing release notes: $notes" }
-          $package = "DeepSeekDesktop-$($tag.Substring(1))-win-x64"
+          # Tags from before the EveProxy rename build DeepSeekDesktop-named packages.
+          $product = if (Test-Path 'src/EveProxy') { 'EveProxy' } else { 'DeepSeekDesktop' }
+          $package = "$product-$($tag.Substring(1))-win-x64"
           $zipName = "$package.zip"
           $hashName = "$zipName.sha256"
           $manifestName = "$package.manifest.json"
@@ -159,6 +168,10 @@ jobs:
             if (!$release) { throw 'Release publication failed.' }
           }
           if ($release.draft) { throw "Release $tag is a draft; review it before publishing." }
+          # Checked again: a legacy-named asset may have been uploaded while this build ran.
+          if ($product -eq 'EveProxy' -and @($release.assets | Where-Object { $_.name -like 'DeepSeekDesktop-*' }).Count) {
+            throw "Release $tag carries DeepSeekDesktop-named assets; EveProxy releases must publish EveProxy names only."
+          }
           $existing = @($release.assets | ForEach-Object { $_.name })
           $invalid = @($release.assets | Where-Object { $_.name -in $expected -and $_.size -le 0 })
           if ($invalid.Count) { throw 'An existing release asset is empty; review it instead of overwriting it.' }

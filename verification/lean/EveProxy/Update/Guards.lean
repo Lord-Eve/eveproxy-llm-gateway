@@ -19,7 +19,7 @@ structure UpdateGuards where
   rejectsRoot : Bool
   /-- `ValidateInstall` rejects a Git workspace (`.git` directory or file). -/
   rejectsGit : Bool
-  /-- `ValidateInstall` requires `DeepSeekDesktop.exe` in the target. -/
+  /-- `ValidateInstall` requires `EveProxy.exe` in the target. -/
   requiresExecutable : Bool
   /-- `ValidateInstall` rejects target = session, target inside session, and session inside target. -/
   rejectsSame : Bool

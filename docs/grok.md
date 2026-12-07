@@ -35,4 +35,4 @@ Exa MCP 等外部工具仍由接入客户端自行执行。当客户端走 `/v1/
 
 协议事实参考 [Cherry Studio v2.1.6](https://github.com/CherryHQ/cherry-studio/tree/v2.1.6)，以独立 C# 代码实现并使用自有客户端标识。连接官方认证与推理域名不代表官方对第三方工具背书。
 
-`dotnet run --project tests/DeepSeekDesktop.GrokChecks -c Release` 在本机使用模拟 OAuth 与假上游执行 53 项契约检查，不接触真实账号。真实网页授权、账号资格、模型权限与 Exa MCP 工具配合仍需用户在本机实测确认。
+`dotnet run --project tests/EveProxy.GrokChecks -c Release` 在本机使用模拟 OAuth 与假上游执行 53 项契约检查，不接触真实账号。真实网页授权、账号资格、模型权限与 Exa MCP 工具配合仍需用户在本机实测确认。

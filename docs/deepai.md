@@ -43,4 +43,4 @@
 
 协议参考 [2951461586/DeepAICode2API](https://github.com/2951461586/DeepAICode2API)（固定提交 `7cf36e0d57aa281d5ed81254bdc85f64677763ec`，v0.2.6，对应官方桌面端 0.3.58，MIT）与 [REALOIYO/dsh-deepai-connector](https://github.com/REALOIYO/dsh-deepai-connector)（固定提交 `6642f1e6fdc82e071ae80fab89f3c49fbb5b70e4`，MIT），以及官方更新源 `https://downloads.deepai.org/deepai-code/releases/latest.yml` 公布的版本号与更新说明。仅参考其公开的端点、请求头、PKCE 登录与错误语义，在 C# 中独立实现，未引入其运行时、号池、批量注册或自动签到功能。版权与许可证见根目录 `THIRD-PARTY-NOTICES.md`。
 
-`dotnet run --project tests/DeepSeekDesktop.DeepAiChecks -c Release` 使用模拟 HTTP 响应与本地回环服务验证 OAuth/PKCE、机器指纹过滤、车道 9 请求头与车道漂移提示、错误映射与请求体形状重试、模型目录（图片三态与 `premier`）、手动额度查询、Chat/Responses 流式与非流式、函数工具闭环，以及 Chat、桥接 Responses 与原生 Responses 的图片输入和本地拒绝，不读取真实凭据、不访问真实上游、不消耗额度。真实网页登录、出口网络可用性、车道 9 在真实上游的可用性、图片实际被模型识别的效果、模型权限与额度消耗仍需用户在本机登录后确认。
+`dotnet run --project tests/EveProxy.DeepAiChecks -c Release` 使用模拟 HTTP 响应与本地回环服务验证 OAuth/PKCE、机器指纹过滤、车道 9 请求头与车道漂移提示、错误映射与请求体形状重试、模型目录（图片三态与 `premier`）、手动额度查询、Chat/Responses 流式与非流式、函数工具闭环，以及 Chat、桥接 Responses 与原生 Responses 的图片输入和本地拒绝，不读取真实凭据、不访问真实上游、不消耗额度。真实网页登录、出口网络可用性、车道 9 在真实上游的可用性、图片实际被模型识别的效果、模型权限与额度消耗仍需用户在本机登录后确认。
