@@ -1,5 +1,17 @@
 # 验证记录
 
+## v1.3.1 检查更新直读 GitHub 发布页
+
+2026-12-07，PR Lord-Eve/eveproxy-llm-gateway#24 压缩合并后，main 的内容与该 PR 的最后提交 `131bdb9`（已处理评审意见）完全相同，该提交通过 GitHub Actions（[CI 记录](https://github.com/Lord-Eve/eveproxy-llm-gateway/actions/runs/47826107583)）。`windows-latest` 上通过的检查：
+
+- 255 项核心检查，新增：模拟 GitHub 下取到含组件包的发布、缺少清单时改用完整包、旧名发布、空资产与跳转后 404 视为缺失；TLS 握手失败、连接中途断开、IOException、502 各重试后成功，持续失败共试 3 次并说明原因；每次请求单独超时并重试，两跳各自限时；下载主机失败只重试该跳；404 与 403 不重试；最新版本跳转与下载跳转的协议、主机、端口、本机地址与账号信息校验；`EVEPROXY_UPDATE_ORIGIN` 只接受本机地址；GitHub CLI 报错原因提取（双行网络错误、未登录）。
+- 336 项端到端界面检查：直接读取指向已关闭的本机端口，程序回退到伪造的 `gh` 并发现新版本。
+- 225 项 WPF 界面检查、24 项 Windows 原生检查、39 项更新检查、197 项 DeepAI Code 检查、323 项 Buddy 检查、100 项清言网关检查、53 项 Grok 检查、18 项引擎契约检查、35 项发布流程场景；三个组件包合起来与完整包逐文件一致，共 739 个文件（程序 111、运行时 625、引擎 3）。
+
+`ubuntu-latest` 上通过的检查：Lean 4.36.0 检查 80 条定理，其中 35 条针对提取的事实；8 个 TLC 模型配置。
+
+真实网络：改动前，本机经 Clash 运行原检查命令 `gh api .../releases?per_page=100` 约每 3~5 次失败 1 次（TLS 握手超时、`unexpected EOF`）；改动后的直接读取连续 8 次全部成功，每次约 2.3 秒，结果为 v1.3.0、EveProxy 名称、组件更新。未验证：已安装程序中检查更新按钮的实际表现（需从 1.3.1 起才生效）。
+
 ## v1.3.0 EveProxy 正式改名
 
 2026-12-07，PR Lord-Eve/eveproxy-llm-gateway#23 合并前在本机 Windows 11 上清空编译输出后全新构建，并在 GitHub Actions 上通过同一提交的 CI。
