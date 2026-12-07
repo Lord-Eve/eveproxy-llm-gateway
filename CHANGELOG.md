@@ -1,8 +1,8 @@
 # 更新记录
 
-## 未发布
+## 1.2.3 — 2026-12-07
 
-- 改名过渡版：发布包、可执行文件名仍为 `DeepSeekDesktop`，下一个版本起统一改为 `EveProxy`（`EveProxy-{版本}-win-x64*.zip`、`EveProxy.exe`、`EveProxy.Updater.exe`）。1.2.x 及更早版本只识别旧名发布包，因此在软件内检查更新时最高只会看到本版本，无论之后发布到多高的版本号；装上本版本后，它同时识别新旧两种名称，可以正常找到并安装最新的 EveProxy 版本。
+- 改名过渡版：发布包、可执行文件名仍为 `DeepSeekDesktop`，下一个版本起统一改为 `EveProxy`（`EveProxy-{版本}-win-x64*.zip`、`EveProxy.exe`、`EveProxy.Updater.exe`）。1.2.2 及更早版本只识别旧名发布包，因此在软件内检查更新时最高只会看到本版本，无论之后发布到多高的版本号；装上本版本后，它同时识别新旧两种名称，可以正常找到并安装最新的 EveProxy 版本。
 - 默认数据目录改为 `%LOCALAPPDATA%\EveProxy`。正常启动（非更新重启）时，若只有旧的 `%LOCALAPPDATA%\DeepSeekDesktop`，会把它整体移动过去：同盘重命名，私有权限与 DPAPI 加密账号保持不变，不会留下第二份凭据。移动失败（例如仍有文件被占用）时继续使用旧目录，下次启动再试。两个目录视为同一份默认数据，单实例检测不受迁移影响；设置了 `DEEPSEEK_DESKTOP_DATA_DIR` 时不迁移。
 - `设置与更新`中显示和复制的静默启动命令改为跟随当前可执行文件名。
 

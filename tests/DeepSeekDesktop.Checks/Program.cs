@@ -118,7 +118,7 @@ Check(UpdateFeed.Latest("[" + SplitRelease("1.0.0")[1..^1] + "," + Interrupted("
 var plan = DownloadWatch.Report(512 * 1024, 1024 * 1024, "程序", "运行时与引擎未变化，无需下载；");
 Check(plan.Message.StartsWith("正在下载程序：0.5 / 1.0 MB（50%）", StringComparison.Ordinal) && plan.Message.Contains("运行时与引擎未变化，无需下载；完成后"), "Split download progress must name what is downloaded and what is not.");
 
-// Rename bridge: builds up to 1.2.x recognize only legacy-named packages, so the last legacy-named release is the newest
+// Rename bridge: builds up to 1.2.2 recognize only legacy-named packages, so the last legacy-named release is the newest
 // version they are offered, however far EveProxy-named releases have gone; the bridge recognizes both and goes on.
 string NamedRelease(string version, UpdateProduct product) => JsonSerializer.Serialize(new
 {
@@ -127,17 +127,17 @@ string NamedRelease(string version, UpdateProduct product) => JsonSerializer.Ser
         .Concat(UpdateManifest.Names.Select(n => UpdateManifest.PackageName(new Version(version), n, product)))
         .Select((n, i) => new { name = n, size = 1000 + i }).ToArray()
 });
-string renamedFeed = "[" + string.Join(',', NamedRelease("100.0.0", UpdateProduct.EveProxy), NamedRelease("1.4.0", UpdateProduct.EveProxy),
-    NamedRelease("1.3.0", UpdateProduct.Legacy), NamedRelease("1.2.2", UpdateProduct.Legacy)) + "]";
+string renamedFeed = "[" + string.Join(',', NamedRelease("100.0.0", UpdateProduct.EveProxy), NamedRelease("1.3.0", UpdateProduct.EveProxy),
+    NamedRelease("1.2.3", UpdateProduct.Legacy), NamedRelease("1.2.2", UpdateProduct.Legacy)) + "]";
 var legacyView = UpdateFeed.Latest(renamedFeed, [UpdateProduct.Legacy]);
-Check(legacyView.Version == new Version(1, 3, 0) && legacyView.Names == UpdateProduct.Legacy && legacyView.Split && legacyView.PackageName == "DeepSeekDesktop-1.3.0-win-x64.zip",
+Check(legacyView.Version == new Version(1, 2, 3) && legacyView.Names == UpdateProduct.Legacy && legacyView.Split && legacyView.PackageName == "DeepSeekDesktop-1.2.3-win-x64.zip",
     "A build that knows only the legacy names must be offered the last legacy-named release, not a newer EveProxy release.");
 var bridgeView = UpdateFeed.Latest(renamedFeed);
 Check(bridgeView.Version == new Version(100, 0, 0) && bridgeView.Names == UpdateProduct.EveProxy && bridgeView.Split &&
       bridgeView.PackageName == "EveProxy-100.0.0-win-x64.zip" && bridgeView.ManifestName == "EveProxy-100.0.0-win-x64.manifest.json" &&
       bridgeView.ComponentSizes!["app"] == 1002,
     "The bridge must offer the newest EveProxy-named release with its own package names.");
-Check(UpdateFeed.Latest("[" + NamedRelease("1.3.0", UpdateProduct.Legacy) + "]").Names == UpdateProduct.Legacy, "Legacy-named releases must stay recognizable.");
+Check(UpdateFeed.Latest("[" + NamedRelease("1.2.3", UpdateProduct.Legacy) + "]").Names == UpdateProduct.Legacy, "Legacy-named releases must stay recognizable.");
 Check(UpdateProduct.Known.Contains(UpdateProduct.Current) && UpdateProduct.Known[0] == UpdateProduct.EveProxy && UpdateProduct.EveProxy.Updater == "EveProxy.Updater.exe",
     "This build's names must be among those it recognizes, EveProxy first.");
 

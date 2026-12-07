@@ -44,7 +44,7 @@ public static class UpdateFeed
     public static DesktopRelease Latest(string json) => Latest(json, UpdateProduct.Known);
 
     // The newest release carrying the Windows package under one of `products`' names (the first that matches).
-    // Builds up to 1.2.x behave as Latest(json, [UpdateProduct.Legacy]): they never see an EveProxy-only release.
+    // Builds up to 1.2.2 behave as Latest(json, [UpdateProduct.Legacy]): they never see an EveProxy-only release.
     public static DesktopRelease Latest(string json, IReadOnlyList<UpdateProduct> products)
     {
         using var document = JsonDocument.Parse(json);

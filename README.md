@@ -106,7 +106,7 @@ DeepSeekDesktop.exe --start-service --tray
 
 ## 凭据安全与本地存储边界
 
-- 默认数据目录为 `%LOCALAPPDATA%\EveProxy`（1.2.x 及更早版本使用 `%LOCALAPPDATA%\DeepSeekDesktop`，升级后首次正常启动时整体移动过去，账号无需重新登录），目录关闭权限继承，仅授予当前 Windows 用户访问权限。需要多开隔离测试时，可在启动前设置环境变量 `DEEPSEEK_DESKTOP_DATA_DIR` 指向独立路径。
+- 默认数据目录为 `%LOCALAPPDATA%\EveProxy`（1.2.2 及更早版本使用 `%LOCALAPPDATA%\DeepSeekDesktop`，升级后首次正常启动时整体移动过去，账号无需重新登录），目录关闭权限继承，仅授予当前 Windows 用户访问权限。需要多开隔离测试时，可在启动前设置环境变量 `DEEPSEEK_DESKTOP_DATA_DIR` 指向独立路径。
 - 全部账号凭据、本地 API Key 与设置保存在 `settings.dpapi` 中，使用当前 Windows 用户的 DPAPI 加密，不含硬编码密钥；配置文件损坏或无法解密时直接报错退出，不会静默清空已有账号。
 - 不读取 `~/.deepai-code`、Cherry Studio、Grok CLI 或浏览器配置目录中的凭据，不捆绑自动签到、批量注册或设备指纹伪造逻辑。
 - 本地 API 仅绑定 `127.0.0.1`，客户端调用 Key 与读取 Rust 引擎状态的一次性内部管理凭据分离，并锁死上游引擎自带的网页控制台入口。

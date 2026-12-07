@@ -1,5 +1,16 @@
 # 验证记录
 
+## v1.2.3 EveProxy 改名过渡版
+
+2026-12-07，PR Lord-Eve/eveproxy-llm-gateway#22 的提交 `7018be5` 通过 GitHub Actions（[CI 记录](https://github.com/Lord-Eve/eveproxy-llm-gateway/actions/runs/47806382855)）。版本号与说明随后在同一分支更新，合并前再次通过 CI。
+
+- 215 项核心检查，新增：只认旧名时取到最后一个旧名发布，新旧并存时取到最新的 EveProxy 发布；EveProxy 清单与压缩包按名称校验并拒绝另一套名称；无已知程序的目录拒绝更新。
+- 22 项 Windows 原生检查，新增：数据目录移动后 DPAPI 设置可解密、私有 ACL 保留，有文件被占用时不移动，新目录已存在时不覆盖，显式数据目录不迁移。
+- 225 项 WPF 界面检查，新增：旧数据目录与新默认目录共用同一单实例作用域。
+- 其余既有检查、Lean 证明与 TLC 模型检查不变并全部通过；`extract_architecture.py` 认得安装守卫与压缩包条目检查的多名称写法，提取出的事实不变。
+
+真实环境：从 1.2.2 软件内更新到本版本，以及真实 `%LOCALAPPDATA%\DeepSeekDesktop` 的迁移，待发布后在本机确认。
+
 ## v1.2.2 DeepAI Code 出口被拒状态
 
 2026-12-07，PR Lord-Eve/eveproxy-llm-gateway#21 压缩合并后，main 的内容与该 PR 的最后提交 `888657f` 完全相同，该提交通过 GitHub Actions（[CI 记录](https://github.com/Lord-Eve/eveproxy-llm-gateway/actions/runs/47800406238)）。`windows-latest` 上通过的检查：

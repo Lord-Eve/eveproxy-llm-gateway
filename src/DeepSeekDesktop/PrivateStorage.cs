@@ -14,7 +14,7 @@ internal static class PrivateStorage
 {
     private static string LocalData => Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
     public static string DefaultRoot => Path.Combine(LocalData, "EveProxy");
-    // Builds up to 1.2.x kept their data here; MigrateLegacyRoot moves it to DefaultRoot once.
+    // Builds up to 1.2.2 kept their data here; MigrateLegacyRoot moves it to DefaultRoot once.
     public static string LegacyRoot => Path.Combine(LocalData, "DeepSeekDesktop");
     private static string? Explicit => Environment.GetEnvironmentVariable("DEEPSEEK_DESKTOP_DATA_DIR");
     // Until the move succeeds (a file may still be open, or an update restart is in progress), the legacy folder stays in use.
