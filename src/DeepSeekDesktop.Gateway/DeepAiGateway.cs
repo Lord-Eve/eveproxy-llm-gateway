@@ -33,13 +33,13 @@ public sealed class DeepAiGateway : ILocalGateway
         if (this.requestTimeout <= TimeSpan.Zero || this.requestTimeout.TotalMilliseconds > uint.MaxValue - 1 || this.queueTimeout <= TimeSpan.Zero || this.queueTimeout.TotalMilliseconds > uint.MaxValue - 1)
             throw new ArgumentOutOfRangeException(nameof(requestTimeout), "请求和排队超时必须为有效的正时间。");
         http = GatewayHttp.CreateClient(settings.ProxyUrl, TimeSpan.FromMinutes(3), handler);
-        client = new(http, this.settings.Accounts.Single(a => a.Provider == Providers.DeepAi && a.Enabled), product, machineFingerprint);
+        client = new(http, this.settings.Accounts.Single(a => a.Provider == Providers.DeepAi && a.Enabled), product, machineFingerprint, log);
     }
 
     public async Task StartAsync(CancellationToken cancellation = default)
     {
         if (app != null || lifetime.IsCancellationRequested) throw new InvalidOperationException("DeepAI Code 服务已启动或已停止，请重新创建服务。");
-        app = GatewayHost.BuildLoopbackServer(settings.Port, HandleAsync);
+        app = GatewayHost.BuildLoopbackServer(settings.Port, HandleAsync, GatewayImages.MaxRequestBytes);
         try
         {
             await app.StartAsync(cancellation);
@@ -60,7 +60,7 @@ public sealed class DeepAiGateway : ILocalGateway
     {
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, lifetime.Token);
         cancellation.CancelAfter(queueTimeout);
-        bool acquired = false, counted = false;
+        bool acquired = false, counted = false, queued = false;
         try
         {
             if (!await GatewayHost.CheckLocalAccessAsync(context, settings.ApiKey, ready, "DeepAI Code 服务尚未就绪。", "deepai_error", cancellation.Token)) return;
@@ -78,7 +78,8 @@ public sealed class DeepAiGateway : ILocalGateway
                         tier = m.Tier,
                         api = m.IsResponsesOnly ? "responses" : "chat",
                         context_window = m.ContextWindow,
-                        max_output_tokens = m.MaxOutputTokens
+                        max_output_tokens = m.MaxOutputTokens,
+                        supports_images = m.SupportsImages
                     }).ToArray()
                 }, cancellation.Token);
                 return;
@@ -89,6 +90,16 @@ public sealed class DeepAiGateway : ILocalGateway
                 await ErrorAsync(context, 404, "不支持的接口。", cancellation.Token);
                 return;
             }
+            // The queue slot is taken before the body is read: a request that would be turned
+            // away does not pay for parsing first, and at most 8 bodies of up to 32 MB are held
+            // here besides the one running upstream.
+            if (Interlocked.Increment(ref waiting) > 8)
+            {
+                Interlocked.Decrement(ref waiting);
+                await ErrorAsync(context, 429, "DeepAI Code 请求队列已满。", cancellation.Token);
+                return;
+            }
+            queued = true;
             using var document = await JsonDocument.ParseAsync(context.Request.Body, cancellationToken: cancellation.Token);
             var input = document.RootElement;
             if (input.ValueKind != JsonValueKind.Object) throw new ArgumentException("请求应为 JSON 对象。");
@@ -106,13 +117,8 @@ public sealed class DeepAiGateway : ILocalGateway
                 await ErrorAsync(context, 503, "DeepAI Code 授权已失效，请停止服务并重新登录或更新 Api-Key。", cancellation.Token);
                 return;
             }
-            if (Interlocked.Increment(ref waiting) > 8)
-            {
-                Interlocked.Decrement(ref waiting);
-                await ErrorAsync(context, 429, "DeepAI Code 请求队列已满。", cancellation.Token);
-                return;
-            }
-            try { await gate.WaitAsync(cancellation.Token); acquired = true; } finally { Interlocked.Decrement(ref waiting); }
+            await gate.WaitAsync(cancellation.Token); acquired = true;
+            Interlocked.Decrement(ref waiting); queued = false;
             cancellation.Token.ThrowIfCancellationRequested();
             cancellation.CancelAfter(requestTimeout);
             if (Volatile.Read(ref state) == 3)
@@ -217,14 +223,14 @@ public sealed class DeepAiGateway : ILocalGateway
                 UpstreamException or ArgumentException => ex.Message,
                 OperationCanceledException => acquired ? "DeepAI Code 上游请求超时。" : "DeepAI Code 排队或读取请求超时。",
                 JsonException or InvalidOperationException or KeyNotFoundException or FormatException => "请求字段或 JSON 格式无效。",
-                BadHttpRequestException => "请求体无效或超过 1 MB。",
+                BadHttpRequestException => $"请求体无效或超过 {GatewayImages.MaxRequestBytes / 1024 / 1024} MB。",
                 _ => "DeepAI Code 连接失败，请检查网络。"
             };
             if (counted) log?.Invoke(message);
             try { await ErrorAsync(context, status, message, context.RequestAborted); }
             catch (Exception failure) when (failure is IOException or OperationCanceledException) { }
         }
-        finally { if (acquired) gate.Release(); }
+        finally { if (queued) Interlocked.Decrement(ref waiting); if (acquired) gate.Release(); }
     }
 
     private static Task ErrorAsync(HttpContext context, int status, string message, CancellationToken cancellation) =>

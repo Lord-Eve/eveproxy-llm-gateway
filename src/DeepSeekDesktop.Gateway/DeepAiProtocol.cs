@@ -56,11 +56,18 @@ public static class DeepAiProtocol
         foreach (var block in blocks)
         {
             if (block is not JsonObject item || !types.Contains(item["type"]?.ToString(), StringComparer.Ordinal) || item["text"] is not JsonValue data || !data.TryGetValue<string>(out var part))
-                throw new ArgumentException("DeepAI Code 当前仅适配文本内容，图片、音频与文件暂不支持。");
+                throw new ArgumentException("此处仅支持文本内容；图片只能放在 user 消息中，音频与文件暂不支持。");
             result.Append(part);
         }
         return result.ToString();
     }
+
+    private const string Provider = "DeepAI Code";
+
+    // Deserializing from the element reads its UTF-8 bytes directly; GetRawText would first
+    // copy a request of up to 32 MB into a UTF-16 string twice that size.
+    private static JsonObject Mutable(JsonElement input) =>
+        input.ValueKind == JsonValueKind.Object ? JsonSerializer.Deserialize<JsonObject>(input)! : throw new ArgumentException("请求应为 JSON 对象。");
 
     private static bool Name(string value) => Regex.IsMatch(value, "^[A-Za-z0-9_-]{1,64}$", RegexOptions.CultureInvariant);
     private static bool Identifier(string value) => value.Length is > 0 and <= 256 && value.All(c => char.IsAsciiLetterOrDigit(c) || "_-.".Contains(c));
@@ -105,10 +112,12 @@ public static class DeepAiProtocol
         return clean;
     }
 
-    public static JsonObject Chat(JsonElement input, IReadOnlyList<DeepAiModel> catalog)
+    public static JsonObject Chat(JsonElement input, IReadOnlyList<DeepAiModel> catalog) => Chat(Mutable(input), catalog);
+
+    // Validates and rewrites a request it owns in place; ResponsesToChat() hands over the
+    // Chat request it built, so images are not serialized and parsed a second time.
+    private static JsonObject Chat(JsonObject request, IReadOnlyList<DeepAiModel> catalog)
     {
-        if (input.ValueKind != JsonValueKind.Object) throw new ArgumentException("请求应为 JSON 对象。");
-        var request = JsonNode.Parse(input.GetRawText())!.AsObject();
         Fields(request, ChatFields);
         string model = request["model"]?.GetValue<string>() ?? "";
         var info = catalog.FirstOrDefault(m => m.Id == model) ?? throw new ArgumentException("请使用当前账号 /v1/models 返回的模型名称。");
@@ -128,6 +137,7 @@ public static class DeepAiProtocol
             throw new ArgumentException("messages 不能为空，且最多 1000 条。");
         var pending = new HashSet<string>(StringComparer.Ordinal);
         var ids = new HashSet<string>(StringComparer.Ordinal);
+        var images = new ImageBudget();
         foreach (var entry in messages)
         {
             if (entry is not JsonObject message) throw new ArgumentException("消息格式无效。");
@@ -146,7 +156,8 @@ public static class DeepAiProtocol
             if (pending.Count > 0) throw new ArgumentException("请先回传上一轮全部工具结果。");
             if (role is not ("user" or "assistant" or "system" or "developer")) throw new ArgumentException("不支持的消息角色。");
             if (message["tool_call_id"] != null) throw new ArgumentException("仅 tool 消息可带 tool_call_id。");
-            string text = Text(message["content"], "text");
+            // User content may carry image_url parts; it is validated in the else branch below.
+            string text = role == "user" ? "" : Text(message["content"], "text");
             if (message["tool_calls"] is JsonArray calls)
             {
                 if (role != "assistant" || calls.Count is < 1 or > 16) throw new ArgumentException("历史工具调用格式无效。");
@@ -165,7 +176,9 @@ public static class DeepAiProtocol
             else
             {
                 if (message["tool_calls"] != null || message["content"] == null) throw new ArgumentException("消息缺少文本内容。");
-                message["content"] = text;
+                message["content"] = role == "user"
+                    ? GatewayImages.UserContent(message["content"], images, info.SupportsImages, info.Id, Provider)
+                    : JsonValue.Create(text);
             }
             if (role == "assistant")
             {
@@ -263,8 +276,7 @@ public static class DeepAiProtocol
 
     public static JsonObject NativeResponses(JsonElement input, IReadOnlyList<DeepAiModel> catalog)
     {
-        if (input.ValueKind != JsonValueKind.Object) throw new ArgumentException("请求应为 JSON 对象。");
-        var source = JsonNode.Parse(input.GetRawText())!.AsObject();
+        var source = Mutable(input);
         Fields(source, ResponseFields);
         var info = RequireModel(input, catalog);
         ValidateResponsesEnvelope(source, info);
@@ -286,6 +298,7 @@ public static class DeepAiProtocol
             if (turns.Count == 0 || turns.Count > 1000) throw new ArgumentException("Responses input 不能为空，且最多 1000 条。");
             var pending = new HashSet<string>(StringComparer.Ordinal);
             var ids = new HashSet<string>(StringComparer.Ordinal);
+            var images = new ImageBudget();
             for (int i = 0; i < turns.Count;)
             {
                 if (turns[i] is not JsonObject turn) throw new ArgumentException("Responses input 项无效。");
@@ -325,6 +338,13 @@ public static class DeepAiProtocol
                 string role = turn["role"]?.GetValue<string>() ?? "";
                 if (role is not ("user" or "assistant" or "system" or "developer")) throw new ArgumentException("不支持的消息角色。");
                 if (turn["content"] == null) throw new ArgumentException("消息缺少文本内容。");
+                if (role == "user")
+                {
+                    // input_image parts are forwarded as checked data URLs; nothing else is added.
+                    turn["content"] = GatewayImages.NativeResponsesUserContent(turn["content"], images, info.SupportsImages, info.Id, Provider);
+                    i++;
+                    continue;
+                }
                 string content = Text(turn["content"], "input_text", "output_text", "text");
                 if (role is "system" or "developer")
                 {
@@ -430,8 +450,7 @@ public static class DeepAiProtocol
 
     public static JsonObject ResponsesToChat(JsonElement input, IReadOnlyList<DeepAiModel> catalog)
     {
-        if (input.ValueKind != JsonValueKind.Object) throw new ArgumentException("请求应为 JSON 对象。");
-        var source = JsonNode.Parse(input.GetRawText())!.AsObject();
+        var source = Mutable(input);
         Fields(source, ResponseFields);
         var info = RequireModel(input, catalog);
         ValidateResponsesEnvelope(source, info);
@@ -487,13 +506,17 @@ public static class DeepAiProtocol
             }
             if (type is not (null or "message")) throw new ArgumentException("Responses input 包含暂不支持的项目类型。");
             string role = turn["role"]?.GetValue<string>() ?? "";
-            string content = Text(turn["content"], "input_text", "output_text", "text");
             if (role == "assistant")
             {
                 var assistant = AssistantRound();
-                assistant["content"] = (assistant["content"]?.GetValue<string>() ?? "") + content;
+                assistant["content"] = (assistant["content"]?.GetValue<string>() ?? "") + Text(turn["content"], "input_text", "output_text", "text");
             }
-            else { EndAssistantRound(); messages.Add(new JsonObject { ["role"] = role, ["content"] = content }); }
+            else
+            {
+                // input_image becomes a Chat image_url part; Chat() then validates it once.
+                EndAssistantRound();
+                messages.Add(new JsonObject { ["role"] = role, ["content"] = role == "user" ? GatewayImages.ResponsesUserContent(turn["content"], Provider) : JsonValue.Create(Text(turn["content"], "input_text", "output_text", "text")) });
+            }
         }
         if (reasoning.Length > 0) throw new ArgumentException("思考上下文后缺少对应的助手消息或工具调用。");
         if (source["tools"] != null)
@@ -521,7 +544,7 @@ public static class DeepAiProtocol
         if (source["max_output_tokens"] != null) request["max_completion_tokens"] = source["max_output_tokens"]!.DeepClone();
         if (source["reasoning"] is JsonObject options && options["effort"] != null)
             request["reasoning_effort"] = options["effort"]!.DeepClone();
-        return Chat(JsonSerializer.SerializeToElement(request), catalog);
+        return Chat(request, catalog);
     }
 
     private static void ValidateResponsesEnvelope(JsonObject source, DeepAiModel info)

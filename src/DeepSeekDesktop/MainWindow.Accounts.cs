@@ -518,7 +518,8 @@ public partial class MainWindow
             buddyModels[Providers.DeepAi + ":" + account.Id] = ids; string typed = BuddyModelBox.Text; BuddyModelBox.ItemsSource = ids; BuddyModelBox.Text = typed;
             int freeCount = models.Count(m => m.IsFree), paidCount = models.Count - freeCount;
             var responsesOnly = models.Where(m => m.IsResponsesOnly).Select(m => m.Id).ToArray();
-            BuddyModelsStatus.Text = $"已读取 {ids.Length} 个模型（免费 {freeCount} 个，付费 {paidCount} 个）；选择后点击“保存模型”。"
+            int imageCount = models.Count(m => m.SupportsImages == true);
+            BuddyModelsStatus.Text = $"已读取 {ids.Length} 个模型（免费 {freeCount} 个，付费 {paidCount} 个，{imageCount} 个声明支持图片输入）；选择后点击“保存模型”。"
                 + (responsesOnly.Length == 0 ? "" : $"以下模型仅支持 /v1/responses：{string.Join("、", responsesOnly)}。");
             Tell("DeepAI Code 模型目录已读取，未发送模型对话或签到。");
         }
@@ -548,11 +549,12 @@ public partial class MainWindow
             if (!string.IsNullOrEmpty(balance.RefreshAt))
                 refreshNote = DateTimeOffset.TryParse(balance.RefreshAt, out var refresh) ? $"；刷新时间 {refresh.ToLocalTime():MM-dd HH:mm}" : $"；刷新时间 {balance.RefreshAt}";
             string summary = $"{balance.Balance:0.####} Theos";
+            string laneNote = balance.LaneDrift ? $"上游当前协议车道为 {balance.LaneVersion}，本程序发送 {DeepAiProduct.LaneVersion}；对话若返回 426，请更新 EveProxy。" : "";
             AccountDisplay.SessionQuotas[account.Id] = summary;
             RefreshAccountBadges();
             if (ShouldUpdateEditorStatusFor(account.Id, explicitId))
-                DeepAiBalanceStatus.Text = $"账号「{account.Name}」：余额 {balance.Balance:0.####} Theos（本次发放 {balance.Granted:0.####}）{refreshNote}；查询于 {balance.CheckedAt.ToLocalTime():MM-dd HH:mm}。";
-            Tell($"DeepAI Code 额度已读取（{summary}），未发送模型对话。");
+                DeepAiBalanceStatus.Text = $"账号「{account.Name}」：余额 {balance.Balance:0.####} Theos（本次发放 {balance.Granted:0.####}）{refreshNote}；查询于 {balance.CheckedAt.ToLocalTime():MM-dd HH:mm}。{laneNote}";
+            Tell($"DeepAI Code 额度已读取（{summary}），未发送模型对话。{laneNote}");
         }
         catch (OperationCanceledException) { if (!quitting) { if (ShouldUpdateEditorStatusFor(account.Id, explicitId)) DeepAiBalanceStatus.Text = "额度查询已取消或超时，余额未确认。"; Tell("额度查询已取消或超时，余额未确认。"); } }
         catch (Exception ex) { if (!quitting) { if (ShouldUpdateEditorStatusFor(account.Id, explicitId)) DeepAiBalanceStatus.Text = "Theos 额度读取失败，余额未确认。"; Error(ex); } }

@@ -11,14 +11,15 @@ using DeepSeekDesktop.Core;
 namespace DeepSeekDesktop.Gateway;
 
 // Protocol reference: 2951461586/DeepAICode2API (commit
-// eb53a87b1bbc7c974428ec3a800481c49828e411, MIT) and
-// REALOIYO/dsh-deepai-connector (MIT). No upstream runtime or native helper is bundled.
+// 7cf36e0d57aa281d5ed81254bdc85f64677763ec, MIT) and
+// REALOIYO/dsh-deepai-connector (commit 6642f1e6fdc82e071ae80fab89f3c49fbb5b70e4, MIT). No upstream runtime or native helper is bundled.
 public sealed record DeepAiProduct(string Endpoint = DeepAiProduct.DefaultEndpoint)
 {
     public const string DefaultEndpoint = "https://api.deepai.org";
     public const string ModelBase = "/deepai_code";
-    public const string LaneVersion = "8";
-    public const string AppVersion = "0.3.56";
+    // Lane 9 matches DeepAI Code desktop 0.3.58 (2026-12-06); upstream answers 426 to lanes 7, 8 and 10.
+    public const string LaneVersion = "9";
+    public const string AppVersion = "0.3.58";
     public const string HeaderKey = "Api-Key";
     public const string HeaderLane = "X-DeepAI-Code-Theos";
     public const string HeaderInstance = "X-DeepAI-Code-Instance";
@@ -223,15 +224,22 @@ public sealed record DeepAiCredentials(string ApiKey, string Username, bool IsPr
     }
 }
 
+// SupportsImages is null when the catalog entry has no input list; only an explicit list
+// without "image" blocks images locally. Premier marks a paid model when no price is given.
 public sealed record DeepAiModel(string Id, string Name, int? ContextWindow = null, int? MaxOutputTokens = null,
-    string? Api = null, string? TheosPerRequest = null, bool SupportsReasoning = false, bool SupportsImages = false)
+    string? Api = null, string? TheosPerRequest = null, bool SupportsReasoning = false, bool? SupportsImages = null, bool Premier = false)
 {
     public bool IsResponsesOnly => string.Equals(Api, "openai-responses", StringComparison.OrdinalIgnoreCase);
     public bool IsFree => TheosPerRequest != null && decimal.TryParse(TheosPerRequest, NumberStyles.Float, CultureInfo.InvariantCulture, out decimal cost) && cost == 0;
-    public string? Tier => IsFree ? "免费" : !string.IsNullOrWhiteSpace(TheosPerRequest) ? $"{TheosPerRequest} Theos/次" : null;
+    public string? Tier => IsFree ? "免费" : !string.IsNullOrWhiteSpace(TheosPerRequest) ? $"{TheosPerRequest} Theos/次" : Premier ? "付费" : null;
 }
 
-public sealed record DeepAiBalance(decimal Balance, decimal Granted, string? RefreshAt, int? LaneVersion, DateTimeOffset CheckedAt);
+public sealed record DeepAiBalance(decimal Balance, decimal Granted, string? RefreshAt, int? LaneVersion, DateTimeOffset CheckedAt)
+{
+    // /theos reports the lane the upstream currently serves; a different value means the
+    // next upstream raise may reject this build with 426.
+    public bool LaneDrift => LaneVersion is int lane && lane.ToString(CultureInfo.InvariantCulture) != DeepAiProduct.LaneVersion;
+}
 
 internal sealed record DeepAiErrorDetails(UpstreamException Exception, string Code, bool BodyRejected);
 
@@ -292,7 +300,9 @@ internal static class DeepAiHttp
         catch (JsonException) { }
         int status = (int)response.StatusCode;
         string lower = (message.Length > 0 ? message : raw).ToLowerInvariant();
-        bool bodyRejected = status == 400 && (lower.Contains("not one deepai code sends") || lower.Contains("cannot be accepted"));
+        // Besides the two known texts, a bare 400 invalid_request_error is also a body-shape rejection.
+        bool bodyRejected = status == 400 && (lower.Contains("not one deepai code sends") || lower.Contains("cannot be accepted")
+            || string.Equals(code.Trim(), "invalid_request_error", StringComparison.OrdinalIgnoreCase));
         return new(MapFailure(status, code, bodyRejected), code, bodyRejected);
     }
 
@@ -300,7 +310,7 @@ internal static class DeepAiHttp
     {
         string normalized = (code ?? "").Trim().ToLowerInvariant();
         if (status == 426 || normalized == "lane_version_unsupported")
-            return new(426, "DeepAI Code 上游已升级协议车道版本（426），请更新 EveProxy 后重试。");
+            return new(426, $"DeepAI Code 上游已不再接受本程序的协议车道 {DeepAiProduct.LaneVersion}（426），请更新 EveProxy 后重试。");
         if (normalized == "not_available")
             // Exit-IP / VPN block is network-level, not a revoked API key; map to 403 so the
             // local gateway does not permanently mark the saved credential invalid.
