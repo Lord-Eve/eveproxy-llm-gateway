@@ -168,6 +168,10 @@ jobs:
             if (!$release) { throw 'Release publication failed.' }
           }
           if ($release.draft) { throw "Release $tag is a draft; review it before publishing." }
+          # Checked again: a legacy-named asset may have been uploaded while this build ran.
+          if ($product -eq 'EveProxy' -and @($release.assets | Where-Object { $_.name -like 'DeepSeekDesktop-*' }).Count) {
+            throw "Release $tag carries DeepSeekDesktop-named assets; EveProxy releases must publish EveProxy names only."
+          }
           $existing = @($release.assets | ForEach-Object { $_.name })
           $invalid = @($release.assets | Where-Object { $_.name -in $expected -and $_.size -le 0 })
           if ($invalid.Count) { throw 'An existing release asset is empty; review it instead of overwriting it.' }

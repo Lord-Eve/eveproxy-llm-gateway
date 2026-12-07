@@ -311,9 +311,14 @@ try
     // Installing EveProxy over the bridge's installation: the legacy programs go in the same transaction, before the
     // restart, and come back on a rollback; unrelated files stay.
     File.WriteAllText(Path.Combine(legacyInstall, "DeepSeekDesktop.Updater.exe"), "old-updater"); File.WriteAllText(Path.Combine(legacyInstall, "my-notes.txt"), "keep");
+    // The app's corresponding source: its project folders changed names too, and the package owns source/src whole.
+    string legacySource = Path.Combine(legacyInstall, "source", "src", "DeepSeekDesktop.Core", "Settings.cs");
+    Directory.CreateDirectory(Path.GetDirectoryName(legacySource)!); File.WriteAllText(legacySource, "old-source");
+    Directory.CreateDirectory(Path.Combine(legacyInstall, "source", "vendor")); File.WriteAllText(Path.Combine(legacyInstall, "source", "vendor", "engine-lock.json"), "engine-source-kept");
     string renameStage = Path.Combine(splitRoot, "rename", "staged");
-    Directory.CreateDirectory(renameStage);
+    Directory.CreateDirectory(Path.Combine(renameStage, "source", "src", "EveProxy.Core"));
     File.WriteAllText(Path.Combine(renameStage, "EveProxy.exe"), "eve-app"); File.WriteAllText(Path.Combine(renameStage, "EveProxy.Updater.exe"), "eve-updater");
+    File.WriteAllText(Path.Combine(renameStage, "source", "src", "EveProxy.Core", "Settings.cs"), "new-source");
     bool legacyAtRestart = true;
     try
     {
@@ -325,13 +330,19 @@ try
     }
     catch (IOException) { }
     Check(!legacyAtRestart && File.ReadAllText(Path.Combine(legacyInstall, "DeepSeekDesktop.exe")) == "app" && File.ReadAllText(Path.Combine(legacyInstall, "DeepSeekDesktop.Updater.exe")) == "old-updater" &&
-          !File.Exists(Path.Combine(legacyInstall, "EveProxy.exe")),
-        "A failed first EveProxy start must restore the legacy programs and remove the new ones.");
+          !File.Exists(Path.Combine(legacyInstall, "EveProxy.exe")) && File.ReadAllText(legacySource) == "old-source" && !Directory.Exists(Path.Combine(legacyInstall, "source", "src", "EveProxy.Core")),
+        "A failed first EveProxy start must restore the legacy programs and source and remove the new ones.");
+    Check(UpdatePackage.InstalledExecutable(legacyInstall) == Path.Combine(legacyInstall, "DeepSeekDesktop.exe"),
+        "After that rollback, the updater must restart the restored legacy program, not the missing EveProxy.exe.");
     UpdatePackage.InstallAsync(renameStage, legacyInstall, Path.Combine(splitRoot, "rename", "backup-2"), () => Task.CompletedTask, TimeSpan.FromMilliseconds(200)).GetAwaiter().GetResult();
     Check(File.ReadAllText(Path.Combine(legacyInstall, "EveProxy.exe")) == "eve-app" && File.ReadAllText(Path.Combine(legacyInstall, "EveProxy.Updater.exe")) == "eve-updater" &&
           !File.Exists(Path.Combine(legacyInstall, "DeepSeekDesktop.exe")) && !File.Exists(Path.Combine(legacyInstall, "DeepSeekDesktop.Updater.exe")) &&
           File.ReadAllText(Path.Combine(legacyInstall, "my-notes.txt")) == "keep",
         "Installing EveProxy over the bridge must replace the legacy programs and keep unrelated files.");
+    Check(!Directory.Exists(Path.Combine(legacyInstall, "source", "src", "DeepSeekDesktop.Core")) && File.ReadAllText(Path.Combine(legacyInstall, "source", "src", "EveProxy.Core", "Settings.cs")) == "new-source" &&
+          File.ReadAllText(Path.Combine(legacyInstall, "source", "vendor", "engine-lock.json")) == "engine-source-kept" &&
+          UpdatePackage.InstalledExecutable(legacyInstall) == Path.Combine(legacyInstall, "EveProxy.exe"),
+        "The legacy source folders must go with the legacy programs, emptied folders included, and nothing outside source/src.");
 }
 finally { if (Directory.Exists(splitRoot)) Directory.Delete(splitRoot, true); }
 var migrated = JsonSerializer.Deserialize<Settings>("""{"Port":22217,"ApiKey":"sk-local-previous-0123456789012345","Accounts":[{"Login":"old@example.test","Password":"old-password","DeviceId":"old-device"}]}""")!;

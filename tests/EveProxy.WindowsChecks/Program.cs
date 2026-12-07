@@ -7,6 +7,8 @@ using EveProxy.Core;
 if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("These checks require Windows.");
 var root = Path.Combine(Path.GetTempPath(), "EveProxy-checks-" + Guid.NewGuid().ToString("N"));
 Environment.SetEnvironmentVariable("EVEPROXY_DATA_DIR", root);
+// A legacy data-directory variable left in the developer's shell must not redirect these checks.
+Environment.SetEnvironmentVariable("DEEPSEEK_DESKTOP_DATA_DIR", null);
 int checks = 0;
 void Check(bool ok, string message) { checks++; if (!ok) throw new Exception(message); }
 try
@@ -84,6 +86,22 @@ try
     Check(!PrivateStorage.MoveLegacyRoot(legacy, moved) && Directory.Exists(legacy) && File.Exists(Path.Combine(moved, "settings.dpapi")), "An existing new data folder must never be replaced.");
     Check(!PrivateStorage.MoveLegacyRoot(Path.Combine(root, "missing"), Path.Combine(root, "unused")) && !Directory.Exists(Path.Combine(root, "unused")), "Without a legacy folder nothing is created.");
     Environment.SetEnvironmentVariable("EVEPROXY_DATA_DIR", root);
+
+    // The data-directory variable: EVEPROXY_DATA_DIR, with the name builds up to 1.2.3 read still honored.
+    string legacyVariable = Path.Combine(root, "legacy-variable"), newVariable = Path.Combine(root, "new-variable");
+    try
+    {
+        Environment.SetEnvironmentVariable("EVEPROXY_DATA_DIR", null);
+        Environment.SetEnvironmentVariable("DEEPSEEK_DESKTOP_DATA_DIR", legacyVariable);
+        Check(PrivateStorage.Root == Path.GetFullPath(legacyVariable) && !PrivateStorage.MigrateLegacyRoot(), "The legacy data-directory variable alone must still select the folder, and never migrate.");
+        Environment.SetEnvironmentVariable("EVEPROXY_DATA_DIR", newVariable);
+        Check(PrivateStorage.Root == Path.GetFullPath(newVariable), "EVEPROXY_DATA_DIR must take precedence over the legacy variable.");
+    }
+    finally
+    {
+        Environment.SetEnvironmentVariable("DEEPSEEK_DESKTOP_DATA_DIR", null);
+        Environment.SetEnvironmentVariable("EVEPROXY_DATA_DIR", root);
+    }
     Console.WriteLine($"PASS: {checks} native Windows checks");
 }
 finally

@@ -231,6 +231,9 @@ Invoke-Scenario 'Concurrent creation is recovered without another upload' $publi
     Assert ($ghCalls.Count -eq 1 -and $ghCalls[0][1] -eq 'create') 'Concurrent publication was not recovered.'
     Assert ($global:LASTEXITCODE -eq 0) 'Recovered creation left a failing native exit code for the Actions runner.'
 } -CreateExit 1
+Invoke-Scenario 'Legacy-named asset uploaded during the build is refused at publish time' $publishScript @((New-Release @($zipName, 'DeepSeekDesktop-0.4.1-win-x64-app.zip'))) {
+    Assert ($ghCalls.Count -eq 0) 'A refused release was modified.'
+} -ExpectedError 'carries DeepSeekDesktop-named assets'
 Invoke-Scenario 'Creation failure remains a real failure' $publishScript @(404, 404) {} -CreateExit 1 -ExpectedError 'Release publication failed.'
 Invoke-Scenario 'Release missing every asset gets all six, manifest last' $publishScript @((New-Release)) {
     Assert ($uploaded.Count -eq 6 -and @($allNames | Where-Object { !$uploaded.ContainsKey($_) }).Count -eq 0) 'Missing assets not uploaded.'
@@ -287,5 +290,5 @@ Invoke-Scenario 'Empty existing asset is preserved for review' $publishScript @(
 Invoke-Scenario 'Publish permission error cannot create a new release' $publishScript @(403) {
     Assert ($ghCalls.Count -eq 0) 'API permission error reached a mutation.'
 } -ExpectedError 'HTTP 403'
-Write-Host 'PASS: 33 release workflow scenarios (mock GitHub only; no real assets or credentials)'
+Write-Host 'PASS: 35 release workflow scenarios (mock GitHub only; no real assets or credentials)'
 $global:LASTEXITCODE = 0

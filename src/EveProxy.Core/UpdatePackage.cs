@@ -31,6 +31,11 @@ public static class UpdatePackage
         if (File.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) throw new IOException("更新文件不能是链接。");
     }
 
+    // The program an installation holds, under the first known name present: after a rolled-back rename update this
+    // is the restored DeepSeekDesktop.exe, not this build's EveProxy.exe.
+    public static string? InstalledExecutable(string install) =>
+        UpdateProduct.Known.Select(p => Path.Combine(install, p.Executable)).FirstOrDefault(File.Exists);
+
     public static void ValidateInstall(string target, string session)
     {
         target = Path.GetFullPath(target); session = Path.GetFullPath(session);
@@ -185,34 +190,32 @@ public static class UpdatePackage
         }
         Scan(staged);
         var obsolete = new List<string>();
-        string installedRuntime = Path.Combine(target, RuntimeFolder);
-        if (Directory.Exists(Path.Combine(staged, RuntimeFolder)) && Directory.Exists(installedRuntime))
+        var staging = new HashSet<string>(files, StringComparer.OrdinalIgnoreCase);
+        void Obsolete(string directory)
         {
-            var staging = new HashSet<string>(files, StringComparer.OrdinalIgnoreCase);
-            void Obsolete(string directory)
+            foreach (string entry in Directory.EnumerateFileSystemEntries(directory))
             {
-                foreach (string entry in Directory.EnumerateFileSystemEntries(directory))
-                {
-                    NoLinks(entry);
-                    if (Directory.Exists(entry)) Obsolete(entry);
-                    else if (!staging.Contains(Path.GetRelativePath(target, entry))) obsolete.Add(Path.GetRelativePath(target, entry));
-                }
+                NoLinks(entry);
+                if (Directory.Exists(entry)) Obsolete(entry);
+                else if (!staging.Contains(Path.GetRelativePath(target, entry))) obsolete.Add(Path.GetRelativePath(target, entry));
             }
-            NoLinks(installedRuntime);
-            Obsolete(installedRuntime);
         }
+        // Folders the package owns whole: the private runtime, and the corresponding source of the app (its project
+        // folders changed names with the EveProxy rename). A staged copy replaces the installed one completely.
+        var owned = new[] { RuntimeFolder, Path.Combine("source", "src") }.Select(f => Path.Combine(target, f))
+            .Where(installed => Directory.Exists(Path.Combine(staged, Path.GetRelativePath(target, installed))) && Directory.Exists(installed)).ToList();
+        foreach (string installed in owned) { NoLinks(installed); Obsolete(installed); }
         // An installation published under other names (the DeepSeekDesktop → EveProxy rename) keeps its old programs
         // after the new ones are copied in. Once the staged package brings its own programs, the other names' programs
         // go in the same transaction: backed up first, deleted before the restart, and restored by a rollback.
-        var stagedFiles = new HashSet<string>(files, StringComparer.OrdinalIgnoreCase);
-        var stagedProduct = UpdateProduct.Known.FirstOrDefault(p => stagedFiles.Contains(p.Executable));
+        var stagedProduct = UpdateProduct.Known.FirstOrDefault(p => staging.Contains(p.Executable));
         if (stagedProduct != null)
             foreach (var other in UpdateProduct.Known.Where(p => p != stagedProduct))
                 foreach (string program in new[] { other.Executable, other.Updater })
                 {
                     string current = Path.Combine(target, program);
                     NoLinks(current);
-                    if (File.Exists(current) && !stagedFiles.Contains(program)) obsolete.Add(program);
+                    if (File.Exists(current) && !staging.Contains(program)) obsolete.Add(program);
                 }
         var originals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (string relative in files)
@@ -274,7 +277,7 @@ public static class UpdatePackage
             }
             // Folders emptied by those deletions go too (best effort); restoring a file recreates its folder.
             foreach (string dir in deleted.Select(r => Path.GetDirectoryName(Path.Combine(target, r))!).Distinct(StringComparer.OrdinalIgnoreCase).OrderByDescending(d => d.Length))
-                for (string? current = dir; current != null && Within(current, installedRuntime); current = Path.GetDirectoryName(current))
+                for (string? current = dir; current != null && owned.Any(o => Within(current, o)); current = Path.GetDirectoryName(current))
                 {
                     try { if (!Directory.Exists(current) || Directory.EnumerateFileSystemEntries(current).Any()) break; Directory.Delete(current); }
                     catch (IOException) { break; }

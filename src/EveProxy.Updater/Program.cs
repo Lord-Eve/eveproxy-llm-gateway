@@ -64,7 +64,14 @@ catch (Exception ex)
         // Keep backup and downloaded files for recovery on failure; never reset user settings.
         try { File.WriteAllText(Path.Combine(plan.SessionDirectory, "failed"), $"更新未完成，保留旧文件供恢复。\n{ex.GetType().Name}: {detail}"); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         if (mayRestart && ex is not AggregateException && ex is not OperationCanceledException)
-            try { Process.Start(new ProcessStartInfo(Path.Combine(plan.InstallDirectory, UpdatePackage.Executable)) { UseShellExecute = false, WorkingDirectory = plan.InstallDirectory }); } catch (Exception) { }
+            // A rollback may have restored a build published under other names (the bridge's DeepSeekDesktop.exe):
+            // start whichever known program is on disk.
+            try
+            {
+                string? installed = UpdatePackage.InstalledExecutable(plan.InstallDirectory);
+                if (installed != null) Process.Start(new ProcessStartInfo(installed) { UseShellExecute = false, WorkingDirectory = plan.InstallDirectory });
+            }
+            catch (Exception) { }
     }
     string reason = string.IsNullOrWhiteSpace(detail) ? "" : "\n\n原因：" + detail;
     NativeDialog.ShowError("更新未完成。" + (ex is AggregateException ? "恢复也遇到问题，请保留备份并手动恢复。" : "原版本和设置已保留，可稍后重试。") +

@@ -13,6 +13,8 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        // A legacy data-directory variable left in the developer's shell would stand in for the default folder.
+        Environment.SetEnvironmentVariable("DEEPSEEK_DESKTOP_DATA_DIR", null);
         if (args.Length == 1 && args[0] == "--check-updates")
         {
             var release = UpdateChecker.CheckAsync().GetAwaiter().GetResult();
