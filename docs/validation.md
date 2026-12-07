@@ -1,5 +1,20 @@
 # 验证记录
 
+## v1.2.1 DeepAI Code 车道 9 与图片输入
+
+2026-12-07，PR Lord-Eve/eveproxy-llm-gateway#20 压缩合并后，main 的内容与该 PR 的最后提交 `40aaa0d` 完全相同，该提交通过 GitHub Actions（[CI 记录](https://github.com/Lord-Eve/eveproxy-llm-gateway/actions/runs/47786563435)）。`windows-latest` 上通过的检查：
+
+- 194 项 DeepAI Code 检查，新增：请求头发送车道 9，426 提示写明车道号，`/theos` 车道与本程序不同时标为漂移，只带 `invalid_request_error` 的 400 精简后重试一次而其他 400 代码不重试，模型目录图片支持三态与 `premier` 付费标注，`/v1/models` 的 `supports_images`，Chat 图片以 `image_url` data URL 到达模拟上游（base64 与中文不转义、去掉 `detail`），只支持文本的模型、网络链接、格式不符与非 `user` 位置的图片在本机拒绝且不调用上游，超过 1 MB 的请求体可转发，超过约 196 KB 截断阈值时日志只记录大小，桥接 Responses 与原生 Responses 的图片转发，Chat 式 `{"url": ...}` 写法与 `file_id` 拒绝。
+- 323 项 Buddy 检查（图片检查改为两个通道共用后回归）、224 项 WPF 界面检查。
+- 206 项核心检查、15 项 Windows 原生检查、18 项引擎契约检查、100 项清言网关检查、53 项 Grok 检查、33 项发布流程场景、38 项更新检查。
+- 342 项端到端界面检查；三个组件包合起来与完整包逐文件一致，共 737 个文件（程序 109、运行时 625、引擎 3）。
+
+`ubuntu-latest` 上通过的检查：Lean 4.36.0 检查 80 条定理，其中 35 条针对提取的事实；8 个 TLC 模型配置。
+
+上游现状依据：官方更新源 `latest.yml` 的 0.3.58（2026-12-06）与参考实现 DeepAICode2API `7cf36e0` 的实测记录。
+
+未验证：真实 DeepAI Code 账号的登录、出口网络、车道 9 在真实上游的可用性、图片识别效果，以及带图片的大请求是否同样在约 196 KB 处被截断、Theos 消耗。
+
 ## v1.2.0 Buddy 图片输入与界面排版统一
 
 2026-12-07，PR Lord-Eve/eveproxy-llm-gateway#19 压缩合并后，main 的内容与该 PR 的最后提交 `f005777`（已处理评审意见）完全相同，该提交通过 GitHub Actions（[Windows CI 记录](https://github.com/Lord-Eve/eveproxy-llm-gateway/actions/runs/47776718268)）。`windows-latest` 上通过的检查：

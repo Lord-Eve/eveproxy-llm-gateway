@@ -1,6 +1,6 @@
 # 更新记录
 
-## 未发布
+## 1.2.1 — 2026-12-07
 
 - DeepAI Code 协议车道由 8 升到 9，与 2026-12-06 发布的官方桌面端 0.3.58 一致。上游同日起只接受车道 9，此前版本的 DeepAI Code 通道会全部返回 426。上游再次抬升车道时，426 提示会写明本程序发送的车道；手动查询 Theos 额度时，若上游返回的车道与本程序不同，额度说明中会一并提示。
 - DeepAI Code 支持图片输入：Chat Completions 的 `image_url` 与 Responses 的 `input_image` 内容块放在 `user` 消息中，以 base64 data URL（PNG、JPEG、WebP）转发；原生 Responses 模型（如 `gpt-6.2-astra`）原样转发 `input_image`。图片沿用 CodeBuddy / WorkBuddy 的本机检查规则（与 Buddy 共用同一套实现），模型目录明确只支持文本的模型在本机拒绝图片；`/v1/models` 新增 `supports_images` 字段，目录未给出 `input` 时显示为 `null`，不再当作不支持。读取模型目录时，状态栏显示声明支持图片的模型数。
