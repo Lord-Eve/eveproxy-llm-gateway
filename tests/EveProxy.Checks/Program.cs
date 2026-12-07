@@ -516,4 +516,112 @@ Check(CountBars.Of(0, 0, 0) == (0, 0, 0), "Without requests all bars must be emp
 Check(CountBars.Of(200, 190, 10) == (1, 0.95, 0.05), "Bars must show each count's share of all requests.");
 Check(CountBars.Of(1000, 1000, 0) == (1, 1, 0.02) && CountBars.Of(1000, 1, 0).Success == 0.02, "Small shares must still show a sliver.");
 Check(CountBars.Of(5, 9, -1) == (1, 1, 0.02), "Out-of-range counts must stay within the bar.");
+// Update lookup through github.com's redirects (UpdateLookup), against a stubbed GitHub: no network, no CLI.
+{
+    var origin = UpdateLookup.Origin(null);
+    Check(origin == UpdateLookup.GitHub && UpdateLookup.Origin("http://127.0.0.1:47123/x") == new Uri("http://127.0.0.1:47123/"), "Lookups must use github.com unless pointed at a local test server.");
+    foreach (string remote in new[] { "https://evil.example/", "file:///C:/x", "http://user:pw@127.0.0.1:1/" })
+    {
+        bool refused = false; try { UpdateLookup.Origin(remote); } catch (InvalidOperationException) { refused = true; }
+        Check(refused, $"The lookup origin must refuse {remote}.");
+    }
+    string releases = "https://github.com/" + UpdateFeed.Repository + "/releases/";
+    Check(UpdateLookup.ParseLatestLocation(new Uri(releases), new Uri(releases + "tag/v1.4.0")) == new Version(1, 4, 0) &&
+          UpdateLookup.ParseLatestLocation(new Uri(releases), new Uri("/" + UpdateFeed.Repository + "/releases/tag/v2.0.1", UriKind.Relative)) == new Version(2, 0, 1), "The latest redirect must yield the tag's version.");
+    foreach (string bad in new[] { "https://github.com/other/repo/releases/tag/v9.0.0", "https://evil.example/" + UpdateFeed.Repository + "/releases/tag/v9.0.0", releases + "tag/v1.4", releases + "tag/v1.4.0.1", releases + "tag/latest" })
+    {
+        bool refused = false; try { UpdateLookup.ParseLatestLocation(new Uri(releases), new Uri(bad)); } catch (InvalidDataException) { refused = true; }
+        Check(refused, $"A latest redirect to {bad} must be refused.");
+    }
+
+    // The stub publishes v1.4.0: `assets` maps asset names to sizes; downloads redirect to a second host, as GitHub's do.
+    async Task<(DesktopRelease? Release, Exception? Error, StubGitHub Stub)> Lookup(Dictionary<string, long> assets, Func<int, Exception?>? latestFailure = null, string? latestTag = "v1.4.0", TimeSpan? latestDelay = null)
+    {
+        var stub = new StubGitHub(releases, assets, latestFailure, latestTag, latestDelay);
+        using var http = new HttpClient(stub);
+        try { return (await UpdateLookup.LatestAsync(http, UpdateLookup.GitHub, CancellationToken.None, [TimeSpan.Zero, TimeSpan.Zero], TimeSpan.FromMilliseconds(300)), null, stub); }
+        catch (Exception ex) { return (null, ex, stub); }
+    }
+    Dictionary<string, long> Split(UpdateProduct product, bool manifest = true)
+    {
+        var v = new Version(1, 4, 0);
+        var assets = new Dictionary<string, long> { [product.Package(v) + ".zip"] = 110_000_000, [product.Package(v) + ".zip.sha256"] = 100, [product.Package(v) + "-app.zip"] = 11_000_000, [product.Package(v) + "-runtime.zip"] = 86_000_000, [product.Package(v) + "-engine.zip"] = 12_000_000 };
+        if (manifest) assets[UpdateManifest.FileName(v, product)] = 150_000;
+        return assets;
+    }
+    var (found, error, stub1) = await Lookup(Split(UpdateProduct.EveProxy));
+    Check(error == null && found is { Split: true, PackageSize: 110_000_000 } && found.Version == new Version(1, 4, 0) && found.Names == UpdateProduct.EveProxy &&
+          found.ComponentSizes![UpdateManifest.Runtime] == 86_000_000 && found.PageUrl == UpdateFeed.ReleasesUrl + "/tag/v1.4.0", "A complete EveProxy release must be found with its split sizes.");
+    Check(stub1.Gets == 1 && stub1.Methods.All(m => m == "GET" || m == "HEAD") && !stub1.Paths.Any(p => p.Contains("/api", StringComparison.Ordinal)), "The lookup must read one redirect and only HEAD the assets, never the API.");
+    (found, error, _) = await Lookup(Split(UpdateProduct.EveProxy, manifest: false));
+    Check(found is { Split: false, PackageSize: 110_000_000 }, "Without the manifest the full package must be used.");
+    (found, error, _) = await Lookup(Split(UpdateProduct.Legacy));
+    Check(found?.Names == UpdateProduct.Legacy, "A release with legacy names only must be offered under those names.");
+    var empty = Split(UpdateProduct.EveProxy); empty["EveProxy-1.4.0-win-x64.zip"] = 0;
+    (found, error, _) = await Lookup(empty);
+    Check(error is InvalidDataException && found == null, "An empty package (interrupted upload) must count as missing.");
+
+    // Transient failures are retried; the first of each kind below fails, the second succeeds.
+    foreach (var failure in new Func<Exception>[] {
+        () => new HttpRequestException(HttpRequestError.SecureConnectionError, "TLS handshake timeout"),
+        () => new HttpRequestException(HttpRequestError.ResponseEnded, "unexpected EOF"),
+        () => new IOException("connection reset"),
+        () => new HttpRequestException("busy", null, System.Net.HttpStatusCode.BadGateway) })
+    {
+        (found, error, var stub) = await Lookup(Split(UpdateProduct.EveProxy), attempt => attempt == 0 ? failure() : null);
+        Check(error == null && found?.Version == new Version(1, 4, 0) && stub.Gets == 2, $"A transient {failure().GetType().Name} must be retried.");
+    }
+    (found, error, var always) = await Lookup(Split(UpdateProduct.EveProxy), _ => new HttpRequestException(HttpRequestError.SecureConnectionError, "TLS"));
+    Check(error is HttpRequestException && always.Gets == 3 && UpdateLookup.Describe(error).Contains("TLS"), "Retries must stop after three attempts and name the TLS failure.");
+    (found, error, var slow) = await Lookup(Split(UpdateProduct.EveProxy), latestDelay: TimeSpan.FromSeconds(5));
+    Check(error is TimeoutException && slow.Gets == 3 && error.Message.Contains("超时"), "A stalled request must time out per attempt and be retried.");
+    (found, error, var gone) = await Lookup(Split(UpdateProduct.EveProxy), latestTag: null);
+    Check(error is InvalidDataException && gone.Gets == 1, "A repository without releases must fail at once, without retries.");
+    (found, error, var denied) = await Lookup(Split(UpdateProduct.EveProxy), _ => new HttpRequestException("forbidden", null, System.Net.HttpStatusCode.Forbidden));
+    Check(denied.Gets == 1, "A 4xx answer must not be retried.");
+
+    Check(UpdateLookup.GhReason("Get \"https://api.github.com/repos/x/releases?per_page=100\": net/http: TLS handshake timeout\n") == "（net/http: TLS handshake timeout）" &&
+          UpdateLookup.GhReason("Get \"https://api.github.com/x\": unexpected EOF") == "（unexpected EOF）" && UpdateLookup.GhReason("") == "" &&
+          UpdateLookup.GhReason("see https://example.test/token") == "", "gh errors must keep the cause and drop URLs.");
+}
 Console.WriteLine($"PASS: {assertions} core checks");
+
+
+// A stand-in for github.com's release pages: /releases/latest redirects to the tag, asset URLs redirect to a
+// download host that answers HEAD with the size. `latestFailure(attempt)` makes an attempt fail instead.
+sealed class StubGitHub(string releases, Dictionary<string, long> assets, Func<int, Exception?>? latestFailure, string? latestTag, TimeSpan? latestDelay) : HttpMessageHandler
+{
+    public int Gets;
+    public readonly List<string> Methods = [], Paths = [];
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellation)
+    {
+        string url = request.RequestUri!.AbsoluteUri;
+        lock (Methods) { Methods.Add(request.Method.Method); Paths.Add(request.RequestUri.AbsolutePath); }
+        if (url == releases + "latest")
+        {
+            int attempt = Interlocked.Increment(ref Gets) - 1;
+            if (latestDelay is { } delay) await Task.Delay(delay, cancellation);
+            if (latestFailure?.Invoke(attempt) is { } failure) throw failure;
+            if (latestTag == null) return new HttpResponseMessage(System.Net.HttpStatusCode.NotFound);
+            var found = new HttpResponseMessage(System.Net.HttpStatusCode.Found);
+            found.Headers.Location = new Uri(releases + "tag/" + latestTag);
+            return found;
+        }
+        string prefix = releases + "download/v1.4.0/";
+        if (request.Method == HttpMethod.Head && url.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            string name = Uri.UnescapeDataString(url[prefix.Length..]);
+            if (!assets.ContainsKey(name)) return new HttpResponseMessage(System.Net.HttpStatusCode.NotFound);
+            var redirect = new HttpResponseMessage(System.Net.HttpStatusCode.Found);
+            redirect.Headers.Location = new Uri("https://release-assets.example.test/" + Uri.EscapeDataString(name));
+            return redirect;
+        }
+        if (request.Method == HttpMethod.Head && request.RequestUri.Host == "release-assets.example.test")
+        {
+            var ok = new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new ByteArrayContent([]) };
+            ok.Content.Headers.ContentLength = assets[Uri.UnescapeDataString(request.RequestUri.AbsolutePath.TrimStart('/'))];
+            return ok;
+        }
+        return new HttpResponseMessage(System.Net.HttpStatusCode.NotFound);
+    }
+}

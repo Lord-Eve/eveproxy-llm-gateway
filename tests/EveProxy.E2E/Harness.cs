@@ -68,6 +68,8 @@ internal sealed class Harness(string app, bool clipboard, string artifacts) : ID
         foreach (string argument in arguments) info.ArgumentList.Add(argument);
         info.Environment["EVEPROXY_DATA_DIR"] = dataDirectory;
         info.Environment["PATH"] = string.Join(';', FakeGh.Directory, Environment.SystemDirectory, Environment.GetFolderPath(Environment.SpecialFolder.Windows));
+        // The direct lookup on github.com is pointed at a closed local port, so it fails at once and the check falls back to FakeGh.
+        info.Environment[UpdateLookup.OriginVariable] = FakeGh.ClosedOrigin;
         foreach (string name in new[] { "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy" }) info.Environment.Remove(name);
         var process = Process.Start(info) ?? throw new CheckFailure("Could not start " + App);
         launched.Add(process);
@@ -356,11 +358,20 @@ internal sealed class Harness(string app, bool clipboard, string artifacts) : ID
     [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GlobalUnlock(IntPtr memory);
 }
 
-// The program checks GitHub for new releases through `gh`. During these checks `gh` resolves to a copy of this
+// The program checks github.com directly first and then falls back to `gh`; the checks make the first fail (ClosedOrigin)
+// and resolve `gh` to a copy of this
 // executable, which reports one newer release and refuses everything else, so nothing is ever downloaded.
 internal static class FakeGh
 {
     public const string Release = "99.0.0";
+    // A loopback port that was free a moment ago: connections to it are refused, without touching the network.
+    public static readonly string ClosedOrigin = ClosedPort();
+    private static string ClosedPort()
+    {
+        var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start(); int port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port; listener.Stop();
+        return $"http://127.0.0.1:{port}/";
+    }
     public static string Directory => Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
 
     public static bool InvokedAsGh() =>
