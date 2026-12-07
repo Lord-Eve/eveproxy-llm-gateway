@@ -79,9 +79,21 @@ public sealed class TrackedText : FrameworkElement
         InvalidateVisual();
     }
 
+    // Follows the inherited TextOptions.TextFormattingMode like a TextBlock does (Display in the window, Ideal on a
+    // scaled stage).
+    protected override void OnPropertyChanged(DependencyPropertyChangedEventArgs e)
+    {
+        base.OnPropertyChanged(e);
+        if (e.Property == TextOptions.TextFormattingModeProperty)
+        {
+            InvalidateMeasure();
+            InvalidateVisual();
+        }
+    }
+
     private FormattedText Format(string text, Brush brush) =>
         new(text, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, new Typeface(FontFamily, FontStyles.Normal, FontWeight, FontStretches.Normal),
-            FontSize, brush, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+            FontSize, brush, null, TextOptions.GetTextFormattingMode(this), VisualTreeHelper.GetDpi(this).PixelsPerDip);
 
     protected override AutomationPeer OnCreateAutomationPeer() => new TrackedTextAutomationPeer(this);
 

@@ -16,6 +16,7 @@
                  FontFamily="{StaticResource EpFontUi}"
                  FontSize="13"
                  UseLayoutRounding="True"
+                 TextOptions.TextFormattingMode="Display"
                  Closing="Window_Closing">
   <Grid x:Name="ShellRoot" Background="{DynamicResource EpWindowBg}">
     <!-- One state per ServiceVisual; UpdateState switches them. The core card, status pill, channel list and status bar
@@ -65,7 +66,7 @@
             <Ellipse Width="15" Height="15" Fill="{DynamicResource EpOrbBrush}" VerticalAlignment="Center" />
             <TextBlock Text="EveProxy" FontFamily="{StaticResource EpFontDisplay}" FontSize="14" FontWeight="Bold" Foreground="{DynamicResource EpText}" VerticalAlignment="Center" Margin="9,0,9,0" />
             <Border BorderBrush="{DynamicResource EpBorderStrong}" BorderThickness="1" CornerRadius="5" Padding="6,0" VerticalAlignment="Center">
-              <TextBlock x:Name="VersionLabel" Text="{Binding Source={x:Static local:App.Version}, StringFormat=v{0}}" FontFamily="{StaticResource EpFontMono}" FontSize="11" Foreground="{DynamicResource EpAccentText}" />
+              <TextBlock x:Name="VersionLabel" Text="{Binding Source={x:Static local:App.Version}, StringFormat=v{0}}" FontSize="{StaticResource EpSizeLabel}" Foreground="{DynamicResource EpTertiary}" />
             </Border>
           </StackPanel>
         </ui:TitleBar.Header>
@@ -74,13 +75,13 @@
             <Button x:Name="SidebarUpdateButton" AutomationProperties.Name="发现新版" Style="{StaticResource EpGhostBtn}" Click="ShowUpdates_Click" Visibility="Collapsed" Padding="8,4" Margin="0,0,4,0">
               <StackPanel Orientation="Horizontal">
                 <ui:SymbolIcon Symbol="ArrowUp24" FontSize="13" Foreground="{DynamicResource EpAccentText}" Margin="0,0,4,0" />
-                <TextBlock Text="发现新版" Foreground="{DynamicResource EpAccentText}" FontWeight="Medium" FontSize="12" />
+                <TextBlock Text="发现新版" Foreground="{DynamicResource EpAccentText}" />
               </StackPanel>
             </Button>
             <Button x:Name="ThemeToggleButton" AutomationProperties.Name="切换晴空浅色 / 夜空深色主题" Style="{StaticResource EpSoftBtn}" Click="ToggleTheme_Click" Margin="0,0,10,0" ToolTip="切换晴空浅色 / 夜空深色主题">
               <StackPanel Orientation="Horizontal">
                 <ui:SymbolIcon x:Name="ThemeIcon" Symbol="WeatherMoon24" FontSize="13" Margin="0,0,6,0" />
-                <TextBlock x:Name="ThemeLabel" Text="夜空深色" FontSize="12" />
+                <TextBlock x:Name="ThemeLabel" Text="夜空深色" />
               </StackPanel>
             </Button>
           </StackPanel>
@@ -97,15 +98,15 @@
           <Border x:Name="StatusPill" Background="{DynamicResource EpIdleBg}" BorderBrush="{DynamicResource EpIdleBorder}" BorderThickness="1" CornerRadius="15" Height="30" Padding="12,0" VerticalAlignment="Center">
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
               <Ellipse x:Name="StatusDot" Width="8" Height="8" Fill="{DynamicResource EpIdleDot}" Margin="0,0,8,0" VerticalAlignment="Center" />
-              <TextBlock x:Name="ServiceStatus" Text="已停止" FontSize="12.5" FontWeight="Medium" Foreground="{DynamicResource EpIdleText}" VerticalAlignment="Center" />
+              <TextBlock x:Name="ServiceStatus" Text="已停止" FontSize="{StaticResource EpSizeCaption}" Foreground="{DynamicResource EpIdleText}" VerticalAlignment="Center" />
             </StackPanel>
           </Border>
 
           <Button x:Name="ActiveRouteButton" AutomationProperties.Name="定位到当前激活的服务通道" Style="{StaticResource EpGhostBtn}" Click="JumpActiveProvider_Click" Margin="8,0,0,0" Padding="8,4" ToolTip="定位到当前激活的服务通道">
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-              <TextBlock x:Name="ActiveProviderLabel" Text="DeepSeek" FontFamily="{StaticResource EpFontDisplay}" FontWeight="SemiBold" Foreground="{DynamicResource EpText}" FontSize="15" MaxWidth="170" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-              <TextBlock Text=" / " Foreground="{DynamicResource EpTertiary}" FontSize="12" VerticalAlignment="Center" />
-              <TextBlock x:Name="ActiveModelLabel" Text="deepseek-default" FontFamily="{StaticResource EpFontMono}" Foreground="{DynamicResource EpAccentText}" FontSize="12" MaxWidth="200" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+              <TextBlock x:Name="ActiveProviderLabel" Text="DeepSeek" Style="{StaticResource EpTextTitle}" Foreground="{DynamicResource EpText}" MaxWidth="170" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+              <TextBlock Text=" / " Foreground="{DynamicResource EpTertiary}" FontSize="{StaticResource EpSizeBody}" VerticalAlignment="Center" />
+              <TextBlock x:Name="ActiveModelLabel" Text="deepseek-default" Foreground="{DynamicResource EpSecondary}" FontSize="{StaticResource EpSizeBody}" MaxWidth="200" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
             </StackPanel>
           </Button>
         </StackPanel>
@@ -120,18 +121,18 @@
               <ColumnDefinition Width="Auto" />
               <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <TextBlock x:Name="EndpointBox" Grid.Column="0" Text="http://127.0.0.1:22217/v1" FontFamily="{StaticResource EpFontMono}" FontSize="12" Foreground="{DynamicResource EpText}" VerticalAlignment="Center" Margin="12,0,12,0" />
+            <TextBlock x:Name="EndpointBox" Grid.Column="0" Text="http://127.0.0.1:22217/v1" Style="{StaticResource EpTextMono}" Foreground="{DynamicResource EpText}" VerticalAlignment="Center" Margin="12,0,12,0" />
             <Border Grid.Column="1" BorderBrush="{DynamicResource EpEndpointBorder}" BorderThickness="1,0,0,0" Background="{DynamicResource EpEndpointBtnBg}">
-              <Button x:Name="CopyUrlButton" Content="复制地址" Style="{StaticResource EpGhostBtn}" Foreground="{DynamicResource EpAccentText}" FontWeight="Medium" MinWidth="72" Padding="12,0" Height="32" Click="CopyUrl_Click" />
+              <Button x:Name="CopyUrlButton" Content="复制地址" Style="{StaticResource EpGhostBtn}" Foreground="{DynamicResource EpAccentText}" MinWidth="72" Padding="12,0" Height="32" Click="CopyUrl_Click" />
             </Border>
             <Border Grid.Column="2" BorderBrush="{DynamicResource EpEndpointBorder}" BorderThickness="1,0,0,0" Padding="12,0,4,0">
-              <TextBlock x:Name="ApiKeyBox" Text="sk-local-••••••••" FontFamily="{StaticResource EpFontMono}" FontSize="12" Foreground="{DynamicResource EpSecondary}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+              <TextBlock x:Name="ApiKeyBox" Text="sk-local-••••••••" Style="{StaticResource EpTextMono}" Foreground="{DynamicResource EpSecondary}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
             </Border>
             <Button x:Name="ToggleKeyMaskButton" AutomationProperties.Name="显示或隐藏本地 API Key" Grid.Column="3" Style="{StaticResource EpGhostBtn}" Width="30" Padding="0" Click="ToggleKeyMask_Click" ToolTip="显示或隐藏本地 API Key">
               <ui:SymbolIcon x:Name="KeyEyeIcon" Symbol="Eye24" FontSize="14" />
             </Button>
             <Border Grid.Column="4" BorderBrush="{DynamicResource EpEndpointBorder}" BorderThickness="1,0,0,0" Background="{DynamicResource EpEndpointBtnBg}" CornerRadius="0,9,9,0">
-              <Button x:Name="CopyKeyButton" Content="复制 Key" Style="{StaticResource EpGhostBtn}" Foreground="{DynamicResource EpAccentText}" FontWeight="Medium" MinWidth="72" Padding="12,0" Height="32" Click="CopyKey_Click" />
+              <Button x:Name="CopyKeyButton" Content="复制 Key" Style="{StaticResource EpGhostBtn}" Foreground="{DynamicResource EpAccentText}" MinWidth="72" Padding="12,0" Height="32" Click="CopyKey_Click" />
             </Border>
           </Grid>
         </Border>
@@ -199,7 +200,7 @@
                 <Button x:Name="ExitButton" AutomationProperties.Name="退出程序" Style="{StaticResource EpGhostBtn}" Click="Exit_Click" HorizontalContentAlignment="Left" Padding="12,0" Height="40">
                   <StackPanel Orientation="Horizontal">
                     <ui:SymbolIcon Symbol="SignOut24" FontSize="15" Foreground="{DynamicResource EpTertiary}" Margin="0,0,10,0" VerticalAlignment="Center" />
-                    <TextBlock Text="退出程序" Foreground="{DynamicResource EpTertiary}" FontSize="13" VerticalAlignment="Center" />
+                    <TextBlock Text="退出程序" Foreground="{DynamicResource EpTertiary}" FontSize="{StaticResource EpSizeBody}" VerticalAlignment="Center" />
                   </StackPanel>
                 </Button>
               </StackPanel>
@@ -272,13 +273,13 @@
                           <Button x:Name="CoreOrb" Canvas.Left="40" Canvas.Top="50" Width="100" Height="100" Style="{StaticResource EpOrbBtn}" AutomationProperties.Name="核心光球：单击启动服务" Click="CoreOrb_Click" PreviewMouseLeftButtonDown="CoreOrb_PreviewMouseLeftButtonDown" />
                         </Canvas>
                         <StackPanel Margin="186,18,16,0" VerticalAlignment="Top">
-                          <local:TrackedText x:Name="CoreStateLabel" Text="CORE · OFFLINE" FontFamily="{StaticResource EpFontMono}" FontSize="10.5" FontWeight="SemiBold" Tracking="0.18" Foreground="{DynamicResource EpTertiary}" Margin="0,0,0,9" />
+                          <local:TrackedText x:Name="CoreStateLabel" Text="CORE · OFFLINE" FontFamily="{StaticResource EpFontMono}" FontSize="{StaticResource EpSizeLabel}" FontWeight="SemiBold" Tracking="0.14" Foreground="{DynamicResource EpTertiary}" Margin="0,0,0,9" />
                           <Button x:Name="TrafficButton" AutomationProperties.Name="查看请求统计与运行日志" Style="{StaticResource EpPlainBtn}" Click="JumpLogs_Click" ToolTip="查看当前会话请求统计与运行日志">
                             <StackPanel>
                             <StackPanel Margin="0,0,0,9">
                               <DockPanel>
-                                <TextBlock x:Name="TotalCount" DockPanel.Dock="Right" Text="0" FontFamily="{StaticResource EpFontDisplay}" FontSize="20" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource EpText}" />
-                                <TextBlock Text="请求" FontSize="11.5" Foreground="{DynamicResource EpTertiary}" VerticalAlignment="Bottom" Margin="0,0,0,4" />
+                                <TextBlock x:Name="TotalCount" DockPanel.Dock="Right" Text="0" FontFamily="{StaticResource EpFontDisplay}" FontSize="{StaticResource EpSizeNumeral}" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource EpText}" />
+                                <TextBlock Text="请求" Style="{StaticResource EpTextCaption}" VerticalAlignment="Bottom" Margin="0,0,0,3" />
                               </DockPanel>
                               <Grid Height="3" Margin="0,4,0,0">
                                 <Border Background="{DynamicResource EpBarTrack}" CornerRadius="1.5" />
@@ -291,8 +292,8 @@
                             </StackPanel>
                             <StackPanel Margin="0,0,0,9">
                               <DockPanel>
-                                <TextBlock x:Name="SuccessCount" DockPanel.Dock="Right" Text="0" FontFamily="{StaticResource EpFontDisplay}" FontSize="20" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource EpOkText}" />
-                                <TextBlock Text="成功" FontSize="11.5" Foreground="{DynamicResource EpTertiary}" VerticalAlignment="Bottom" Margin="0,0,0,4" />
+                                <TextBlock x:Name="SuccessCount" DockPanel.Dock="Right" Text="0" FontFamily="{StaticResource EpFontDisplay}" FontSize="{StaticResource EpSizeNumeral}" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource EpTertiary}" />
+                                <TextBlock Text="成功" Style="{StaticResource EpTextCaption}" VerticalAlignment="Bottom" Margin="0,0,0,3" />
                               </DockPanel>
                               <Grid Height="3" Margin="0,4,0,0">
                                 <Border Background="{DynamicResource EpBarTrack}" CornerRadius="1.5" />
@@ -305,8 +306,8 @@
                             </StackPanel>
                             <StackPanel>
                               <DockPanel>
-                                <TextBlock x:Name="FailedCount" DockPanel.Dock="Right" Text="0" FontFamily="{StaticResource EpFontDisplay}" FontSize="20" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource EpErrText}" />
-                                <TextBlock Text="失败" FontSize="11.5" Foreground="{DynamicResource EpTertiary}" VerticalAlignment="Bottom" Margin="0,0,0,4" />
+                                <TextBlock x:Name="FailedCount" DockPanel.Dock="Right" Text="0" FontFamily="{StaticResource EpFontDisplay}" FontSize="{StaticResource EpSizeNumeral}" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource EpTertiary}" />
+                                <TextBlock Text="失败" Style="{StaticResource EpTextCaption}" VerticalAlignment="Bottom" Margin="0,0,0,3" />
                               </DockPanel>
                               <Grid Height="3" Margin="0,4,0,0">
                                 <Border Background="{DynamicResource EpBarTrack}" CornerRadius="1.5" />
@@ -319,7 +320,7 @@
                             </StackPanel>
                             </StackPanel>
                           </Button>
-                          <TextBlock x:Name="CoreHint" Text="单击光球或「启动服务」开始" FontSize="11" Foreground="{DynamicResource EpTertiary}" Margin="0,9,0,0" TextTrimming="CharacterEllipsis" />
+                          <TextBlock x:Name="CoreHint" Text="单击光球或「启动服务」开始" Style="{StaticResource EpTextCaption}" Margin="0,9,0,0" TextTrimming="CharacterEllipsis" />
                         </StackPanel>
                       </Grid>
                     </Border>
@@ -329,10 +330,10 @@
                       <DockPanel>
                         <DockPanel DockPanel.Dock="Top" Height="20" Margin="0,0,0,8">
                           <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                            <ui:SymbolIcon x:Name="ChannelListLock" Symbol="LockClosed24" FontSize="11" Foreground="{DynamicResource EpTertiary}" Margin="0,0,5,0" Visibility="Collapsed" />
-                            <TextBlock x:Name="ChannelListHint" Text="单击选择 · 拖动排序" FontSize="11" Foreground="{DynamicResource EpTertiary}" />
+                            <ui:SymbolIcon x:Name="ChannelListLock" Symbol="LockClosed24" FontSize="{StaticResource EpSizeCaption}" Foreground="{DynamicResource EpTertiary}" Margin="0,0,5,0" Visibility="Collapsed" />
+                            <TextBlock x:Name="ChannelListHint" Text="单击选择 · 拖动排序" Style="{StaticResource EpTextCaption}" />
                           </StackPanel>
-                          <TextBlock Text="服务通道" FontSize="12.5" FontWeight="Medium" Foreground="{DynamicResource EpText}" VerticalAlignment="Center" />
+                          <TextBlock Text="服务通道" Style="{StaticResource EpTextHeading}" Foreground="{DynamicResource EpText}" VerticalAlignment="Center" />
                         </DockPanel>
                         <ListBox x:Name="ProviderBox" Background="Transparent" BorderThickness="0" SelectedIndex="0" SelectionChanged="Provider_SelectionChanged" ItemContainerStyle="{StaticResource EpChannelRow}"
                                  PreviewMouseLeftButtonDown="ProviderBox_PreviewMouseLeftButtonDown" PreviewMouseMove="ProviderBox_PreviewMouseMove" PreviewMouseLeftButtonUp="ProviderBox_PreviewMouseLeftButtonUp" LostMouseCapture="ProviderBox_LostMouseCapture" PreviewKeyDown="ProviderBox_PreviewKeyDown">
@@ -361,7 +362,7 @@
                                   </Canvas>
                                 </Border>
                                 <Border x:Name="Chip" DockPanel.Dock="Left" Width="28" Height="28" CornerRadius="8" Background="{Binding ChipBrush}" BorderBrush="{Binding ChipBrush}" BorderThickness="0" Margin="0,0,10,0" VerticalAlignment="Center">
-                                  <TextBlock x:Name="ChipText" Text="{Binding Number}" FontFamily="{StaticResource EpFontMono}" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource EpChipInk}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                  <TextBlock x:Name="ChipText" Text="{Binding Number}" FontSize="{StaticResource EpSizeLabel}" FontWeight="Bold" Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource EpChipInk}" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                 </Border>
                                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                                   <Border x:Name="Scope" Width="56" Height="20" CornerRadius="6" Background="{DynamicResource EpScopeBg}" ClipToBounds="True" Margin="0,0,10,0" Visibility="Collapsed" VerticalAlignment="Center">
@@ -378,11 +379,11 @@
                                     <Ellipse Width="6" Height="6" Fill="{DynamicResource EpLed}" Margin="0,0,5,0" VerticalAlignment="Center" Visibility="{Binding Led3}" />
                                     <Ellipse Width="6" Height="6" Fill="{DynamicResource EpLed}" Margin="0,0,5,0" VerticalAlignment="Center" Visibility="{Binding Led4}" />
                                   <Ellipse x:Name="LiveDot" Width="7" Height="7" Fill="{DynamicResource EpLed}" Margin="1,0,0,0" VerticalAlignment="Center" Visibility="Collapsed" />
-                                  <TextBlock Text="{Binding EnabledCount}" Width="14" Margin="6,0,0,0" TextAlignment="Right" FontFamily="{StaticResource EpFontMono}" FontSize="11" Foreground="{DynamicResource EpSecondary}" VerticalAlignment="Center" />
+                                  <TextBlock Text="{Binding EnabledCount}" Width="14" Margin="6,0,0,0" TextAlignment="Right" FontSize="{StaticResource EpSizeCaption}" Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource EpTertiary}" VerticalAlignment="Center" />
                                 </StackPanel>
                                 <StackPanel VerticalAlignment="Center">
-                                  <TextBlock Text="{Binding Name}" FontSize="13.5" TextTrimming="CharacterEllipsis" />
-                                  <TextBlock x:Name="Sub" Text="{Binding Subtitle}" FontSize="11" Foreground="{DynamicResource EpTertiary}" TextTrimming="CharacterEllipsis" />
+                                  <TextBlock Text="{Binding Name}" Style="{StaticResource EpTextBody}" TextTrimming="CharacterEllipsis" />
+                                  <TextBlock x:Name="Sub" Text="{Binding Subtitle}" Style="{StaticResource EpTextCaption}" TextTrimming="CharacterEllipsis" />
                                 </StackPanel>
                               </DockPanel>
                               <DataTemplate.Triggers>
@@ -392,7 +393,7 @@
                                   <Setter TargetName="ChipText" Property="Foreground" Value="{DynamicResource EpRowEmptyText}" />
                                 </DataTrigger>
                                 <DataTrigger Binding="{Binding IsActive}" Value="True">
-                                  <Setter TargetName="Sub" Property="Foreground" Value="{DynamicResource EpAccentText}" />
+                                  <Setter TargetName="Sub" Property="Foreground" Value="{DynamicResource EpSecondary}" />
                                 </DataTrigger>
                                 <DataTrigger Binding="{Binding IsFault}" Value="True">
                                   <Setter TargetName="Sub" Property="Foreground" Value="{DynamicResource EpErrText}" />
@@ -429,7 +430,7 @@
                     <Button Content="停止服务" Style="{StaticResource EpSecondaryBtn}" DockPanel.Dock="Right" Click="Stop_Click" Padding="10,4" />
                     <DockPanel VerticalAlignment="Center">
                       <ui:SymbolIcon Symbol="LockClosed24" FontSize="15" Foreground="{DynamicResource EpWarn}" Margin="0,0,8,0" VerticalAlignment="Center" DockPanel.Dock="Left" />
-                      <TextBlock Text="服务运行期间配置只读；停止服务后可切换通道或修改账号。" FontSize="12" Foreground="{DynamicResource EpText}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,12,0" />
+                      <TextBlock Text="服务运行期间配置只读；停止服务后可切换通道或修改账号。" FontSize="{StaticResource EpSizeCaption}" Foreground="{DynamicResource EpText}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,12,0" />
                     </DockPanel>
                   </DockPanel>
                 </Border>
@@ -438,18 +439,18 @@
                         <!-- Channel header: tag line, name and badge, capabilities, description (§5.5) -->
                         <StackPanel Margin="0,0,0,18">
                           <DockPanel>
-                            <local:TrackedText x:Name="ChannelTag" DockPanel.Dock="Left" Text="CHANNEL 01 /06" FontFamily="{StaticResource EpFontMono}" FontSize="10.5" Tracking="0.14" Foreground="{DynamicResource EpTertiary}" VerticalAlignment="Center" />
-                            <local:TrackedText DockPanel.Dock="Right" Text="OPENAI-COMPATIBLE" FontFamily="{StaticResource EpFontMono}" FontSize="10.5" Tracking="0.14" Foreground="{DynamicResource EpTertiary}" VerticalAlignment="Center" />
+                            <local:TrackedText x:Name="ChannelTag" DockPanel.Dock="Left" Text="CHANNEL 01 /06" FontSize="{StaticResource EpSizeLabel}" Tracking="0.1" Foreground="{DynamicResource EpTertiary}" VerticalAlignment="Center" />
+                            <local:TrackedText DockPanel.Dock="Right" Text="OPENAI-COMPATIBLE" FontSize="{StaticResource EpSizeLabel}" Tracking="0.1" Foreground="{DynamicResource EpTertiary}" VerticalAlignment="Center" />
                             <Border Height="1" Margin="10,0" Background="{DynamicResource EpHairline}" VerticalAlignment="Center" />
                           </DockPanel>
                           <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
-                            <TextBlock x:Name="ChannelTitle" Text="DeepSeek" FontFamily="{StaticResource EpFontDisplay}" FontSize="28" FontWeight="Bold" Foreground="{DynamicResource EpText}" VerticalAlignment="Center" />
+                            <TextBlock x:Name="ChannelTitle" Text="DeepSeek" Style="{StaticResource EpTextDisplay}" Foreground="{DynamicResource EpText}" VerticalAlignment="Center" />
                             <Border x:Name="ChannelBadge" Background="{DynamicResource EpAccentSoft}" BorderBrush="{DynamicResource EpSecondaryBtnBorder}" BorderThickness="1" CornerRadius="10" Padding="9,2" Margin="10,0,0,0" VerticalAlignment="Center">
-                              <TextBlock x:Name="ChannelBadgeText" Text="当前服务通道" FontSize="11.5" Foreground="{DynamicResource EpAccentText}" />
+                              <TextBlock x:Name="ChannelBadgeText" Text="当前服务通道" FontSize="{StaticResource EpSizeCaption}" Foreground="{DynamicResource EpAccentText}" />
                             </Border>
                           </StackPanel>
-                          <TextBlock x:Name="ChannelProtocolMeta" Text="Chat Completions · Responses · Anthropic 兼容 · 多账号轮询" FontSize="12.5" Foreground="{DynamicResource EpSecondary}" Margin="0,6,0,0" TextWrapping="Wrap" />
-                          <TextBlock x:Name="StartupHint" Text="固定校验 ds-free-api v0.5.1 SHA-256；启动时后端引擎会登录启用账号并发送一条健康检查消息。" FontSize="12" Foreground="{DynamicResource EpTertiary}" Margin="0,3,0,0" TextWrapping="Wrap" />
+                          <TextBlock x:Name="ChannelProtocolMeta" Text="Chat Completions · Responses · Anthropic 兼容 · 多账号轮询" Style="{StaticResource EpTextBody}" Foreground="{DynamicResource EpSecondary}" Margin="0,8,0,0" TextWrapping="Wrap" />
+                          <TextBlock x:Name="StartupHint" Text="固定校验 ds-free-api v0.5.1 SHA-256；启动时后端引擎会登录启用账号并发送一条健康检查消息。" Style="{StaticResource EpTextNote}" Foreground="{DynamicResource EpTertiary}" Margin="0,4,0,0" TextWrapping="Wrap" />
                         </StackPanel>
 
                         <!-- Section 1: Account Pool -->
@@ -464,7 +465,7 @@
                               <StackPanel x:Name="AccountEditor">
                                 <DockPanel Margin="0,0,0,10">
                                   <Button x:Name="CloseEditorButton" Content="收起" Style="{StaticResource EpGhostBtn}" DockPanel.Dock="Right" Click="CloseEditor_Click" Padding="8,3" />
-                                  <TextBlock x:Name="AccountEditorTitle" Text="添加账号" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource EpAccentText}" VerticalAlignment="Center" />
+                                  <TextBlock x:Name="AccountEditorTitle" Text="添加账号" Style="{StaticResource EpTextHeading}" Foreground="{DynamicResource EpText}" VerticalAlignment="Center" />
                                 </DockPanel>
 
                                 <TextBlock Text="账号名称" Style="{StaticResource EpFieldLabel}" />
@@ -496,7 +497,7 @@
                                 </StackPanel>
 
                                 <StackPanel x:Name="GrokCredentials" Visibility="Collapsed" Margin="0,4,0,0">
-                                  <TextBlock x:Name="GrokLoginStatus" Text="尚未登录 Grok" FontSize="12" Foreground="{DynamicResource EpSecondary}" TextWrapping="Wrap" Margin="0,0,0,8" />
+                                  <TextBlock x:Name="GrokLoginStatus" Text="尚未登录 Grok" Style="{StaticResource EpTextNote}" TextWrapping="Wrap" Margin="0,0,0,8" />
                                   <WrapPanel>
                                     <Button x:Name="GrokLoginButton" Content="登录 / 重新登录 Grok" Style="{StaticResource EpPrimaryBtn}" Click="GrokLogin_Click" Margin="0,0,8,0" />
                                     <Button x:Name="CancelGrokLoginButton" Content="取消登录" Style="{StaticResource EpSecondaryBtn}" Click="CancelGrokLogin_Click" IsEnabled="False" />
@@ -511,18 +512,18 @@
                                 </StackPanel>
 
                                 <StackPanel x:Name="BuddyCredentials" Visibility="Collapsed" Margin="0,4,0,0">
-                                  <TextBlock x:Name="BuddyLoginStatus" Text="尚未完成浏览器授权。" FontSize="12" Foreground="{DynamicResource EpSecondary}" TextWrapping="Wrap" />
-                                  <TextBlock x:Name="BuddyLoginHelp" Text="在官方网页完成登录，授权后可关闭浏览器。" FontSize="11.5" Foreground="{DynamicResource EpTertiary}" TextWrapping="Wrap" Margin="0,4,0,10" />
+                                  <TextBlock x:Name="BuddyLoginStatus" Text="尚未完成浏览器授权。" Style="{StaticResource EpTextNote}" TextWrapping="Wrap" />
+                                  <TextBlock x:Name="BuddyLoginHelp" Text="在官方网页完成登录，授权后可关闭浏览器。" Style="{StaticResource EpTextCaption}" TextWrapping="Wrap" Margin="0,4,0,10" />
                                   <WrapPanel>
                                     <Button x:Name="BuddyLoginButton" Content="登录 / 重新登录" Style="{StaticResource EpPrimaryBtn}" Click="BuddyLogin_Click" Margin="0,0,8,0" />
                                     <Button x:Name="CancelBuddyLoginButton" Content="取消登录 / 查询" Style="{StaticResource EpSecondaryBtn}" Click="CancelBuddyLogin_Click" IsEnabled="False" Margin="0,0,8,0" />
                                     <Button x:Name="QueryBuddyBalanceButton" Content="查询积分余额" Style="{StaticResource EpSecondaryBtn}" Click="QueryBuddyBalance_Click" />
                                   </WrapPanel>
-                                  <TextBlock x:Name="BuddyBalanceStatus" Text="积分余额尚未查询；查询不会领取奖励或发送对话。" FontSize="11.5" Foreground="{DynamicResource EpSecondary}" TextWrapping="Wrap" Margin="0,8,0,0" />
+                                  <TextBlock x:Name="BuddyBalanceStatus" Text="积分余额尚未查询；查询不会领取奖励或发送对话。" Style="{StaticResource EpTextNote}" TextWrapping="Wrap" Margin="0,8,0,0" />
                                 </StackPanel>
 
                                 <StackPanel x:Name="DeepAiCredentials" Visibility="Collapsed" Margin="0,4,0,0">
-                                  <TextBlock x:Name="DeepAiLoginStatus" Text="尚未完成 DeepAI Code 登录或填写 Api-Key。" FontSize="12" Foreground="{DynamicResource EpSecondary}" TextWrapping="Wrap" Margin="0,0,0,8" />
+                                  <TextBlock x:Name="DeepAiLoginStatus" Text="尚未完成 DeepAI Code 登录或填写 Api-Key。" Style="{StaticResource EpTextNote}" TextWrapping="Wrap" Margin="0,0,0,8" />
                                   <WrapPanel Margin="0,0,0,10">
                                     <Button x:Name="DeepAiLoginButton" Content="浏览器登录 DeepAI Code" Style="{StaticResource EpPrimaryBtn}" Click="DeepAiLogin_Click" Margin="0,0,8,0" />
                                     <Button x:Name="CancelDeepAiLoginButton" Content="取消登录 / 查询" Style="{StaticResource EpSecondaryBtn}" Click="CancelDeepAiLogin_Click" IsEnabled="False" Margin="0,0,8,0" />
@@ -537,7 +538,7 @@
                                   </StackPanel>
                                   <TextBlock Text="或手动填写自有 Api-Key（修改时留空保留原值）" Style="{StaticResource EpFieldLabel}" />
                                   <PasswordBox x:Name="DeepAiApiKeyBox" AutomationProperties.Name="DeepAI Code Api-Key" MaxLength="512" />
-                                  <TextBlock x:Name="DeepAiBalanceStatus" Text="Theos 额度尚未查询；查询不会自动签到或发送对话。" FontSize="11.5" Foreground="{DynamicResource EpSecondary}" TextWrapping="Wrap" Margin="0,8,0,0" />
+                                  <TextBlock x:Name="DeepAiBalanceStatus" Text="Theos 额度尚未查询；查询不会自动签到或发送对话。" Style="{StaticResource EpTextNote}" TextWrapping="Wrap" Margin="0,8,0,0" />
                                 </StackPanel>
 
                                 <DockPanel Margin="0,14,0,0">
@@ -580,7 +581,7 @@
                                     </DockPanel.Style>
                                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                                       <Border Visibility="{Binding Converter={StaticResource AccountQuotaBadgeVisibilityConverter}}" Background="{DynamicResource EpSecondaryBtnBg}" BorderBrush="{DynamicResource EpSecondaryBtnBorder}" BorderThickness="1" CornerRadius="8" Padding="9,3" Margin="0,0,6,0" VerticalAlignment="Center">
-                                        <TextBlock Text="{Binding Converter={StaticResource AccountQuotaBadgeConverter}}" FontFamily="{StaticResource EpFontMono}" FontSize="12" Foreground="{DynamicResource EpAccentText}" />
+                                        <TextBlock Text="{Binding Converter={StaticResource AccountQuotaBadgeConverter}}" FontSize="{StaticResource EpSizeCaption}" Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource EpAccentText}" />
                                       </Border>
                                       <Button Content="{Binding Converter={StaticResource AccountQuotaActionLabelConverter}}" Visibility="{Binding Converter={StaticResource AccountQuotaVisibilityConverter}}" Tag="{Binding}" Click="RowQueryQuota_Click" Style="{StaticResource EpGhostBtn}" Foreground="{DynamicResource EpAccentText}" Padding="7,0" Height="28" />
                                       <Button Content="编辑" Tag="{Binding}" Click="RowEditAccount_Click" Style="{StaticResource EpGhostBtn}" Padding="7,0" Height="28" />
@@ -588,8 +589,8 @@
                                     </StackPanel>
                                     <CheckBox IsChecked="{Binding Enabled, Mode=OneWay}" AutomationProperties.Name="{Binding Name, StringFormat=启用账号 {0}}" Tag="{Binding}" Click="RowToggleAccount_Click" Style="{StaticResource EpSwitch}" DockPanel.Dock="Left" Margin="0,0,12,0" />
                                     <StackPanel VerticalAlignment="Center">
-                                      <TextBlock Text="{Binding Converter={StaticResource AccountIdentityConverter}}" FontFamily="{StaticResource EpFontMono}" FontWeight="SemiBold" FontSize="13" Foreground="{DynamicResource EpText}" TextTrimming="CharacterEllipsis" />
-                                      <TextBlock Text="{Binding Converter={StaticResource AccountSubtitleConverter}}" FontSize="11.5" Foreground="{DynamicResource EpTertiary}" Margin="0,1,0,0" TextTrimming="CharacterEllipsis" />
+                                      <TextBlock Text="{Binding Converter={StaticResource AccountIdentityConverter}}" Style="{StaticResource EpTextHeading}" Foreground="{DynamicResource EpText}" TextTrimming="CharacterEllipsis" />
+                                      <TextBlock Text="{Binding Converter={StaticResource AccountSubtitleConverter}}" Style="{StaticResource EpTextCaption}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis" />
                                     </StackPanel>
                                   </DockPanel>
                                 </DataTemplate>
@@ -600,7 +601,7 @@
                             <Grid Visibility="{Binding Visibility, ElementName=EmptyAccountsPanel}">
                               <Rectangle RadiusX="12" RadiusY="12" Stroke="{DynamicResource EpDashed}" StrokeThickness="1" StrokeDashArray="4 3" />
                               <StackPanel x:Name="EmptyAccountsPanel" Margin="16" Visibility="Collapsed">
-                                <TextBlock x:Name="EmptyAccountsText" Text="这个通道还没有账号。" FontSize="12" LineHeight="19" Foreground="{DynamicResource EpSecondary}" TextWrapping="Wrap" Margin="0,0,0,10" />
+                                <TextBlock x:Name="EmptyAccountsText" Text="这个通道还没有账号。" Style="{StaticResource EpTextNote}" TextWrapping="Wrap" Margin="0,0,0,10" />
                                 <Button Content="+ 添加首个账号" Style="{StaticResource EpPrimaryBtn}" Click="NewAccount_Click" HorizontalAlignment="Left" />
                               </StackPanel>
                             </Grid>
@@ -614,8 +615,8 @@
                               <DockPanel>
                                 <ComboBox x:Name="GrokModelBox" AutomationProperties.Name="Grok 默认测试模型" DockPanel.Dock="Right" Width="210" SelectionChanged="GrokModel_SelectionChanged" />
                                 <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
-                                  <TextBlock Text="Grok 默认测试模型" FontWeight="Medium" FontSize="12.5" />
-                                  <TextBlock Text="程序内“发送测试消息”默认使用的模型；客户端请求可自行指定" FontSize="11.5" Foreground="{DynamicResource EpSecondary}" Margin="0,2,0,0" TextWrapping="Wrap" />
+                                  <TextBlock Text="Grok 默认测试模型" Style="{StaticResource EpTextBody}" />
+                                  <TextBlock Text="程序内“发送测试消息”默认使用的模型；客户端请求可自行指定" Style="{StaticResource EpTextNote}" Margin="0,2,0,0" TextWrapping="Wrap" />
                                 </StackPanel>
                               </DockPanel>
                             </Border>
@@ -630,12 +631,12 @@
                                   </StackPanel>
                                   <ComboBox x:Name="BuddyModelBox" AutomationProperties.Name="默认测试模型" IsEditable="True" MaxDropDownHeight="260" />
                                 </DockPanel>
-                                <TextBlock x:Name="BuddyModelsStatus" Text="登录后可获取当前地区的模型目录；此操作不发送对话。" FontSize="11.5" Foreground="{DynamicResource EpSecondary}" TextWrapping="Wrap" Margin="0,8,0,0" />
+                                <TextBlock x:Name="BuddyModelsStatus" Text="登录后可获取当前地区的模型目录；此操作不发送对话。" Style="{StaticResource EpTextNote}" TextWrapping="Wrap" Margin="0,8,0,0" />
                               </StackPanel>
                             </Border>
 
                             <Border x:Name="ModelHintRow" Style="{StaticResource EpFirstRow}">
-                              <TextBlock x:Name="ModelHint" Text="模型：deepseek-default（网页端当前默认模式）" FontSize="12.5" Foreground="{DynamicResource EpText}" TextWrapping="Wrap" />
+                              <TextBlock x:Name="ModelHint" Text="模型：deepseek-default（网页端当前默认模式）" FontSize="{StaticResource EpSizeBody}" Foreground="{DynamicResource EpText}" TextWrapping="Wrap" />
                             </Border>
 
                             <StackPanel x:Name="QingyanOptionsPanel" Visibility="Collapsed">
@@ -643,8 +644,8 @@
                                 <DockPanel>
                                   <CheckBox x:Name="QingyanThinkingBox" AutomationProperties.Name="开启深度思考" Style="{StaticResource EpSwitch}" DockPanel.Dock="Right" Checked="QingyanOption_Changed" Unchecked="QingyanOption_Changed" />
                                   <StackPanel Margin="0,0,12,0">
-                                    <TextBlock Text="开启深度思考（chat_mode: zero）" FontWeight="Medium" FontSize="12.5" />
-                                    <TextBlock Text="回答更慢；客户端外部工具调用格式偶发不稳时可开启" FontSize="11.5" Foreground="{DynamicResource EpSecondary}" Margin="0,2,0,0" />
+                                    <TextBlock Text="开启深度思考（chat_mode: zero）" Style="{StaticResource EpTextBody}" />
+                                    <TextBlock Text="回答更慢；客户端外部工具调用格式偶发不稳时可开启" Style="{StaticResource EpTextNote}" Margin="0,2,0,0" />
                                   </StackPanel>
                                 </DockPanel>
                               </Border>
@@ -652,8 +653,8 @@
                                 <DockPanel>
                                   <CheckBox x:Name="QingyanReuseBox" AutomationProperties.Name="复用网页会话" Style="{StaticResource EpSwitch}" DockPanel.Dock="Right" Checked="QingyanOption_Changed" Unchecked="QingyanOption_Changed" />
                                   <StackPanel Margin="0,0,12,0">
-                                    <TextBlock Text="复用网页会话（实验）" FontWeight="Medium" FontSize="12.5" />
-                                    <TextBlock Text="前缀历史完全一致时只发送新增消息，长对话首包更快" FontSize="11.5" Foreground="{DynamicResource EpSecondary}" Margin="0,2,0,0" />
+                                    <TextBlock Text="复用网页会话（实验）" Style="{StaticResource EpTextBody}" />
+                                    <TextBlock Text="前缀历史完全一致时只发送新增消息，长对话首包更快" Style="{StaticResource EpTextNote}" Margin="0,2,0,0" />
                                   </StackPanel>
                                 </DockPanel>
                               </Border>
@@ -747,8 +748,8 @@
                             <DockPanel>
                               <Button x:Name="TestButton" Content="发送测试消息" Style="{StaticResource EpPrimaryBtn}" DockPanel.Dock="Right" Click="Test_Click" IsEnabled="False" VerticalAlignment="Center" />
                               <StackPanel Margin="0,0,16,0">
-                                <TextBlock Text="真实测试对话" FontSize="13.5" FontWeight="Medium" />
-                                <TextBlock Text="向当前激活通道发送“请仅回复：连接成功”，检查真实上游回复。" FontSize="12" Foreground="{DynamicResource EpSecondary}" Margin="0,3,0,0" TextWrapping="Wrap" />
+                                <TextBlock Text="真实测试对话" Style="{StaticResource EpTextBody}" />
+                                <TextBlock Text="向当前激活通道发送“请仅回复：连接成功”，检查真实上游回复。" Style="{StaticResource EpTextNote}" Margin="0,3,0,0" TextWrapping="Wrap" />
                               </StackPanel>
                             </DockPanel>
                           </Border>
@@ -775,8 +776,8 @@
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
                               </Grid.ColumnDefinitions>
-                              <TextBlock Text="Cherry Studio / Eve pet / tibo watch" FontWeight="Medium" FontSize="12.5" Margin="0,0,16,0" />
-                              <TextBlock x:Name="HintRootUrlText" Grid.Column="1" Text="自动追加 /v1 的客户端请填 http://127.0.0.1:22217" FontSize="12" Foreground="{DynamicResource EpAccentText}" FontFamily="{StaticResource EpFontMono}" TextAlignment="Right" TextWrapping="Wrap" />
+                              <TextBlock Text="Cherry Studio / Eve pet / tibo watch" Style="{StaticResource EpTextBody}" Margin="0,0,16,0" />
+                              <TextBlock x:Name="HintRootUrlText" Grid.Column="1" Text="自动追加 /v1 的客户端请填 http://127.0.0.1:22217" Style="{StaticResource EpTextNote}" TextAlignment="Right" TextWrapping="Wrap" />
                             </Grid>
                           </Border>
                           <Border Style="{StaticResource EpRow}">
@@ -785,8 +786,8 @@
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
                               </Grid.ColumnDefinitions>
-                              <TextBlock Text="AstrBot 与外部 MCP 工具" FontWeight="Medium" FontSize="12.5" Margin="0,0,16,0" />
-                              <TextBlock Grid.Column="1" Text="MCP 由客户端自身执行，EveProxy 仅转换标准 tool_calls" FontSize="12" Foreground="{DynamicResource EpSecondary}" TextAlignment="Right" TextWrapping="Wrap" />
+                              <TextBlock Text="AstrBot 与外部 MCP 工具" Style="{StaticResource EpTextBody}" Margin="0,0,16,0" />
+                              <TextBlock Grid.Column="1" Text="MCP 由客户端自身执行，EveProxy 仅转换标准 tool_calls" Style="{StaticResource EpTextNote}" TextAlignment="Right" TextWrapping="Wrap" />
                             </Grid>
                           </Border>
                           <Border Style="{StaticResource EpRow}">
@@ -795,8 +796,8 @@
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
                               </Grid.ColumnDefinitions>
-                              <TextBlock Text="Responses 协议客户端" FontWeight="Medium" FontSize="12.5" Margin="0,0,16,0" />
-                              <TextBlock Grid.Column="1" Text="走 /v1/responses 且 store=false，每次发送完整上下文" FontSize="12" Foreground="{DynamicResource EpSecondary}" TextAlignment="Right" TextWrapping="Wrap" />
+                              <TextBlock Text="Responses 协议客户端" Style="{StaticResource EpTextBody}" Margin="0,0,16,0" />
+                              <TextBlock Grid.Column="1" Text="走 /v1/responses 且 store=false，每次发送完整上下文" Style="{StaticResource EpTextNote}" TextAlignment="Right" TextWrapping="Wrap" />
                             </Grid>
                           </Border>
                         </StackPanel>
@@ -820,7 +821,7 @@
                         <Button Content="清空" Style="{StaticResource EpSecondaryBtn}" Click="ClearLogs_Click" Margin="0,0,6,0" />
                         <Button x:Name="CopyLogsButton" Content="复制日志" Style="{StaticResource EpSecondaryBtn}" Click="CopyLogs_Click" />
                       </StackPanel>
-                      <TextBlock Text="当前会话后端输出（已隐藏已知密码、Token、Api-Key 与设备号）" FontSize="12" Foreground="{DynamicResource EpSecondary}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,12,0" />
+                      <TextBlock Text="当前会话后端输出（已隐藏已知密码、Token、Api-Key 与设备号）" Style="{StaticResource EpTextNote}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,12,0" />
                     </DockPanel>
 
                     <Border Grid.Row="1" Background="{DynamicResource EpConsoleBg}" BorderBrush="{DynamicResource EpConsoleBorder}" BorderThickness="1" CornerRadius="12" Padding="4">
@@ -842,8 +843,8 @@
                             <DockPanel>
                               <TextBox x:Name="PortBox" AutomationProperties.Name="监听端口" Width="120" MaxLength="5" DockPanel.Dock="Right" FontFamily="{StaticResource EpFontMono}" HorizontalContentAlignment="Right" VerticalAlignment="Center" />
                               <StackPanel Margin="0,0,16,0">
-                                <TextBlock Text="监听端口" FontWeight="Medium" FontSize="12.5" />
-                                <TextBlock Text="固定绑定本机回环 127.0.0.1" FontSize="11.5" Foreground="{DynamicResource EpSecondary}" Margin="0,2,0,0" />
+                                <TextBlock Text="监听端口" Style="{StaticResource EpTextBody}" />
+                                <TextBlock Text="固定绑定本机回环 127.0.0.1" Style="{StaticResource EpTextNote}" Margin="0,2,0,0" />
                               </StackPanel>
                             </DockPanel>
                           </Border>
@@ -852,8 +853,8 @@
                             <DockPanel>
                               <TextBox x:Name="QuotaBox" AutomationProperties.Name="每账号每小时请求上限" Width="120" MaxLength="4" DockPanel.Dock="Right" FontFamily="{StaticResource EpFontMono}" HorizontalContentAlignment="Right" VerticalAlignment="Center" />
                               <StackPanel Margin="0,0,16,0">
-                                <TextBlock Text="每账号每小时请求上限" FontWeight="Medium" FontSize="12.5" />
-                                <TextBlock Text="本机调度保护阈值，不代表上游官方配额" FontSize="11.5" Foreground="{DynamicResource EpSecondary}" Margin="0,2,0,0" />
+                                <TextBlock Text="每账号每小时请求上限" Style="{StaticResource EpTextBody}" />
+                                <TextBlock Text="本机调度保护阈值，不代表上游官方配额" Style="{StaticResource EpTextNote}" Margin="0,2,0,0" />
                               </StackPanel>
                             </DockPanel>
                           </Border>
@@ -862,8 +863,8 @@
                             <DockPanel>
                               <TextBox x:Name="ProxyBox" AutomationProperties.Name="上游代理地址" Width="280" MaxLength="2048" DockPanel.Dock="Right" FontFamily="{StaticResource EpFontMono}" VerticalAlignment="Center" ToolTip="例如 http://127.0.0.1:7897，留空直连" />
                               <StackPanel Margin="0,0,16,0">
-                                <TextBlock Text="上游代理地址" FontWeight="Medium" FontSize="12.5" />
-                                <TextBlock Text="同时用于模型请求与软件内更新下载；留空直连" FontSize="11.5" Foreground="{DynamicResource EpSecondary}" Margin="0,2,0,0" TextWrapping="Wrap" />
+                                <TextBlock Text="上游代理地址" Style="{StaticResource EpTextBody}" />
+                                <TextBlock Text="同时用于模型请求与软件内更新下载；留空直连" Style="{StaticResource EpTextNote}" Margin="0,2,0,0" TextWrapping="Wrap" />
                               </StackPanel>
                             </DockPanel>
                           </Border>
@@ -871,7 +872,7 @@
                           <Border Style="{StaticResource EpRow}">
                             <DockPanel>
                               <CheckBox x:Name="SearchEnabled" AutomationProperties.Name="客户端未指定时默认开启联网搜索" Style="{StaticResource EpSwitch}" DockPanel.Dock="Right" />
-                              <TextBlock Text="客户端未指定时默认开启联网搜索" FontWeight="Medium" FontSize="12.5" VerticalAlignment="Center" />
+                              <TextBlock Text="客户端未指定时默认开启联网搜索" Style="{StaticResource EpTextBody}" VerticalAlignment="Center" />
                             </DockPanel>
                           </Border>
 
@@ -897,8 +898,8 @@
                                   <Button Content="发布说明" Style="{StaticResource EpGhostBtn}" Click="OpenReleasePage_Click" />
                                 </WrapPanel>
                                 <StackPanel Margin="0,0,16,0">
-                                  <TextBlock x:Name="VersionDetail" Text="{Binding Source={x:Static local:App.Version}, StringFormat=EveProxy {0} · 协议引擎 ds-free-api v0.5.1}" FontWeight="Medium" FontSize="12.5" TextWrapping="Wrap" />
-                                  <TextBlock x:Name="UpdateStatus" Text="启动时检查新版，也可手动检查。" FontSize="11.5" Foreground="{DynamicResource EpSecondary}" Margin="0,3,0,0" TextWrapping="Wrap" />
+                                  <TextBlock x:Name="VersionDetail" Text="{Binding Source={x:Static local:App.Version}, StringFormat=EveProxy {0} · 协议引擎 ds-free-api v0.5.1}" Style="{StaticResource EpTextBody}" TextWrapping="Wrap" />
+                                  <TextBlock x:Name="UpdateStatus" Text="启动时检查新版，也可手动检查。" Style="{StaticResource EpTextNote}" Margin="0,3,0,0" TextWrapping="Wrap" />
                                 </StackPanel>
                               </DockPanel>
                               <ProgressBar x:Name="UpdateProgressBar" Height="5" Minimum="0" Maximum="100" Margin="0,10,0,0" Foreground="{DynamicResource EpAccent}" Background="{DynamicResource EpBorder}" BorderThickness="0" Visibility="Collapsed" />
@@ -913,8 +914,8 @@
                                 <Button Content="使用说明" Style="{StaticResource EpGhostBtn}" Click="OpenReadme_Click" />
                               </StackPanel>
                               <StackPanel Margin="0,0,16,0">
-                                <TextBlock Text="静默开机脚本参数" FontWeight="Medium" FontSize="12.5" />
-                                <TextBlock Text="DeepSeekDesktop.exe --start-service --tray" FontFamily="{StaticResource EpFontMono}" FontSize="11.5" Foreground="{DynamicResource EpSecondary}" Margin="0,3,0,0" TextWrapping="Wrap" />
+                                <TextBlock Text="静默开机脚本参数" Style="{StaticResource EpTextBody}" />
+                                <TextBlock Text="DeepSeekDesktop.exe --start-service --tray" Style="{StaticResource EpTextMono}" Foreground="{DynamicResource EpSecondary}" Margin="0,3,0,0" TextWrapping="Wrap" />
                               </StackPanel>
                             </DockPanel>
                           </Border>
@@ -929,8 +930,8 @@
 
     <!-- 4. Status bar: service state on the left (coloured by state), the local address on the right -->
     <DockPanel Grid.Row="3" Margin="16,0" VerticalAlignment="Center">
-      <TextBlock x:Name="StatusEndpoint" DockPanel.Dock="Right" Text="127.0.0.1:22217" FontFamily="{StaticResource EpFontMono}" FontSize="11.5" Foreground="{DynamicResource EpTertiary}" Margin="16,0,0,0" />
-      <TextBlock x:Name="ServiceDetail" Text="服务已停止，账号和连接设置可修改。" FontSize="11.5" Foreground="{DynamicResource EpIdleText}" TextTrimming="CharacterEllipsis" />
+      <TextBlock x:Name="StatusEndpoint" DockPanel.Dock="Right" Text="127.0.0.1:22217" Style="{StaticResource EpTextMono}" Foreground="{DynamicResource EpTertiary}" Margin="16,0,0,0" />
+      <TextBlock x:Name="ServiceDetail" Text="服务已停止，账号和连接设置可修改。" FontSize="{StaticResource EpSizeCaption}" Foreground="{DynamicResource EpIdleText}" TextTrimming="CharacterEllipsis" />
     </DockPanel>
 
     <!-- Toast for short notices (§5.6): fades in above the status bar and leaves after a few seconds -->
@@ -938,7 +939,7 @@
       <Border.RenderTransform>
         <TranslateTransform />
       </Border.RenderTransform>
-      <TextBlock x:Name="Notice" Text="就绪 · 凭据通过当前 Windows 用户 DPAPI 加密保护" FontSize="12.5" Foreground="{DynamicResource EpToastText}" TextWrapping="Wrap" TextAlignment="Center" />
+      <TextBlock x:Name="Notice" Text="就绪 · 凭据通过当前 Windows 用户 DPAPI 加密保护" FontSize="{StaticResource EpSizeBody}" Foreground="{DynamicResource EpToastText}" TextWrapping="Wrap" TextAlignment="Center" />
     </Border>
   </Grid>
 </ui:FluentWindow>

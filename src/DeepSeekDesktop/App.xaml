@@ -10,6 +10,7 @@
         <ui:ThemesDictionary Theme="Light" />
         <ui:ControlsDictionary />
         <ResourceDictionary Source="Motion/MotionTokens.xaml" />
+        <ResourceDictionary Source="Typography.xaml" />
       </ResourceDictionary.MergedDictionaries>
 
       <local:AccountMetadataConverter x:Key="AccountMetadataConverter" />
@@ -22,10 +23,7 @@
 
       <!-- Colour and gradient tokens (Ep*) come from ThemePalette.Apply: 晴空浅色 / 夜空深色, set before the window first renders. -->
 
-      <!-- Embedded OFL fonts (Assets/Fonts). Latin glyphs come from the embedded face; Chinese falls back to Microsoft YaHei UI. -->
-      <FontFamily x:Key="EpFontUi">Microsoft YaHei UI, Segoe UI Variable, Segoe UI</FontFamily>
-      <FontFamily x:Key="EpFontDisplay">./Assets/Fonts/#Chakra Petch, Microsoft YaHei UI</FontFamily>
-      <FontFamily x:Key="EpFontMono">./Assets/Fonts/#JetBrains Mono, Microsoft YaHei UI</FontFamily>
+      <!-- Fonts, the type scale and the text styles live in Typography.xaml. -->
 
       <!-- Glass panel (§3, §4.1): translucent fill, outline with a lit top edge. -->
       <Style x:Key="EpGlassPanel" TargetType="Border">
@@ -93,15 +91,13 @@
         <Setter Property="Padding" Value="14,12" />
       </Style>
 
-      <Style x:Key="EpSectionHeader" TargetType="TextBlock">
-        <Setter Property="FontSize" Value="13" />
-        <Setter Property="FontWeight" Value="Medium" />
+      <Style x:Key="EpSectionHeader" TargetType="TextBlock" BasedOn="{StaticResource EpTextHeading}">
         <Setter Property="Foreground" Value="{DynamicResource EpText}" />
         <Setter Property="Margin" Value="0,0,0,8" />
       </Style>
 
       <Style x:Key="EpFieldLabel" TargetType="TextBlock">
-        <Setter Property="FontSize" Value="12" />
+        <Setter Property="FontSize" Value="{StaticResource EpSizeCaption}" />
         <Setter Property="Foreground" Value="{DynamicResource EpSecondary}" />
         <Setter Property="Margin" Value="0,0,0,5" />
       </Style>
@@ -112,8 +108,7 @@
         <Setter Property="Foreground" Value="{DynamicResource EpPrimaryBtnText}" />
         <Setter Property="BorderThickness" Value="0" />
         <Setter Property="Padding" Value="14,7" />
-        <Setter Property="FontSize" Value="12.5" />
-        <Setter Property="FontWeight" Value="Medium" />
+        <Setter Property="FontSize" Value="{StaticResource EpSizeBody}" />
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="Template">
           <Setter.Value>
@@ -140,8 +135,7 @@
         <Setter Property="Foreground" Value="{DynamicResource EpStopText}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="Padding" Value="14,6" />
-        <Setter Property="FontSize" Value="12.5" />
-        <Setter Property="FontWeight" Value="Medium" />
+        <Setter Property="FontSize" Value="{StaticResource EpSizeBody}" />
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="Template">
           <Setter.Value>
@@ -168,7 +162,7 @@
         <Setter Property="Foreground" Value="{DynamicResource EpSecondaryBtnText}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="Padding" Value="12,6" />
-        <Setter Property="FontSize" Value="12" />
+        <Setter Property="FontSize" Value="{StaticResource EpSizeCaption}" />
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="Template">
           <Setter.Value>
@@ -192,7 +186,7 @@
       <!-- Soft button for the title bar (theme switch): faint fill and outline. -->
       <Style x:Key="EpSoftBtn" TargetType="Button">
         <Setter Property="Foreground" Value="{DynamicResource EpSecondary}" />
-        <Setter Property="FontSize" Value="12" />
+        <Setter Property="FontSize" Value="{StaticResource EpSizeCaption}" />
         <Setter Property="Padding" Value="10,0" />
         <Setter Property="Height" Value="26" />
         <Setter Property="Cursor" Value="Hand" />
@@ -220,7 +214,7 @@
         <Setter Property="Foreground" Value="{DynamicResource EpSecondary}" />
         <Setter Property="BorderThickness" Value="0" />
         <Setter Property="Padding" Value="8,5" />
-        <Setter Property="FontSize" Value="12" />
+        <Setter Property="FontSize" Value="{StaticResource EpSizeCaption}" />
         <Setter Property="HorizontalContentAlignment" Value="Center" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
         <Setter Property="Cursor" Value="Hand" />
@@ -250,7 +244,7 @@
         <Setter Property="Height" Value="40" />
         <Setter Property="Padding" Value="12,0" />
         <Setter Property="Margin" Value="0,0,0,4" />
-        <Setter Property="FontSize" Value="13" />
+        <Setter Property="FontSize" Value="{StaticResource EpSizeBody}" />
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="Template">
           <Setter.Value>
@@ -268,7 +262,6 @@
                 <Trigger Property="IsChecked" Value="True">
                   <Setter TargetName="Bg" Property="Background" Value="{DynamicResource EpNavActiveBg}" />
                   <Setter Property="Foreground" Value="{DynamicResource EpNavActiveText}" />
-                  <Setter Property="FontWeight" Value="Medium" />
                   <Setter TargetName="Bar" Property="Visibility" Value="Visible" />
                 </Trigger>
               </ControlTemplate.Triggers>

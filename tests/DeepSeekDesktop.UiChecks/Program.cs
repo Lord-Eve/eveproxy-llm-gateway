@@ -188,6 +188,9 @@ internal static class Program
             var commandBar = (CommandBarPanel)window.FindName("CommandBar");
             var barButtons = new[] { "CopyUrlButton", "ToggleKeyMaskButton", "CopyKeyButton", "StartButton" }.Select(n => (FrameworkElement)window.FindName(n)).ToArray();
             var fullKey = new TextBlock { Text = fixture.ApiKey, FontFamily = keyText.FontFamily, FontSize = keyText.FontSize };
+            // The window sets text in Display mode, whose pixel-snapped glyph advances differ from Ideal mode at
+            // 96 DPI; the reference must be measured the same way as the on-screen key.
+            TextOptions.SetTextFormattingMode(fullKey, TextOptions.GetTextFormattingMode(keyText));
             fullKey.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
             double RightEdge(FrameworkElement element) => element.TransformToAncestor(root).TransformBounds(new Rect(element.RenderSize)).Right;
             void Layout(double width, double height) { root.Measure(new Size(width, height)); root.Arrange(new Rect(0, 0, width, height)); root.UpdateLayout(); }

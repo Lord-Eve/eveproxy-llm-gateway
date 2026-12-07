@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Buffers.Text;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -27,10 +29,123 @@ public static class BuddyProtocol
         var result = new StringBuilder();
         foreach (var block in blocks)
         {
-            if (block is not JsonObject item || !types.Contains(item["type"]?.ToString(), StringComparer.Ordinal) || item["text"] is not JsonValue data || !data.TryGetValue<string>(out var part)) throw new ArgumentException("Buddy 当前仅适配文本内容，图片、音频与文件暂不支持。");
+            if (block is not JsonObject item || !types.Contains(item["type"]?.ToString(), StringComparer.Ordinal) || item["text"] is not JsonValue data || !data.TryGetValue<string>(out var part)) throw new ArgumentException("此处仅支持文本内容；图片只能放在 user 消息中，音频与文件暂不支持。");
             result.Append(part);
         }
         return result.ToString();
+    }
+
+    // The upstream accepts OpenAI image_url parts carrying base64 data URLs only; it
+    // rejects remote image links. Images are decoded locally so that a malformed or
+    // oversized image fails here instead of costing an upstream call.
+    public const long MaxRequestBytes = 32L * 1024 * 1024;
+    private const int MaxImages = 20, MaxImageBytes = 10 * 1024 * 1024, MaxTotalImageBytes = 20 * 1024 * 1024;
+    private static readonly SearchValues<char> Base64Alphabet = SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=");
+    private sealed class ImageBudget { public int Count; public long Bytes; }
+    private static JsonNode UserContent(JsonNode? value, ImageBudget budget, BuddyModel model)
+    {
+        if (value is JsonValue primitive && primitive.TryGetValue<string>(out var plain)) return JsonValue.Create(plain)!;
+        if (value is not JsonArray blocks) throw new ArgumentException("消息内容应为文本或内容块数组。");
+        var parts = new JsonArray(); var text = new StringBuilder(); bool images = false;
+        foreach (var block in blocks)
+        {
+            if (block is not JsonObject item) throw new ArgumentException("消息内容块格式无效。");
+            string? type = item["type"] is JsonValue kind && kind.TryGetValue<string>(out var name) ? name : null;
+            if (type == "text")
+            {
+                if (item["text"] is not JsonValue data || !data.TryGetValue<string>(out var part)) throw new ArgumentException("文本内容块缺少 text 字符串。");
+                text.Append(part); parts.Add(new JsonObject { ["type"] = "text", ["text"] = part });
+            }
+            else if (type == "image_url")
+            {
+                // A detail placed beside image_url instead of inside it would otherwise be lost silently.
+                foreach (var field in item)
+                    if (field.Key is not ("type" or "image_url")) throw new ArgumentException($"image_url 内容块不支持字段 {SafeName(field.Key)}，只能包含 type 与 image_url；detail 应写在 image_url 对象内。");
+                parts.Add(Image(item, budget, model)); images = true;
+            }
+            else throw new ArgumentException("Buddy 暂不支持音频与文件内容；图片请使用 image_url。");
+        }
+        // Text-only block arrays keep their former flattened form.
+        return images ? parts : JsonValue.Create(text.ToString())!;
+    }
+    private static JsonObject Image(JsonObject item, ImageBudget budget, BuddyModel model)
+    {
+        if (model.SupportsImages == false) throw new ArgumentException($"模型 {model.Id} 在目录中声明不支持图片输入，请改用支持图片的模型。");
+        string? url = null, detail = null;
+        if (item["image_url"] is JsonValue direct && direct.TryGetValue<string>(out var link)) url = link;
+        else if (item["image_url"] is JsonObject source)
+        {
+            if (source.Any(p => p.Key is not ("url" or "detail"))) throw new ArgumentException("image_url 仅支持 url 与 detail 字段。");
+            if (source["url"] is JsonValue value && value.TryGetValue<string>(out var address)) url = address;
+            if (source["detail"] != null && !(source["detail"] is JsonValue level && level.TryGetValue<string>(out detail))) throw new ArgumentException("image_url.detail 应为字符串。");
+        }
+        if (detail is not (null or "auto" or "low" or "high")) throw new ArgumentException("image_url.detail 仅支持 auto、low 或 high。");
+        if (++budget.Count > MaxImages) throw new ArgumentException($"每次请求（含历史消息）最多 {MaxImages} 张图片。");
+        // detail is a resolution hint that the upstream does not document; it is not forwarded.
+        return new JsonObject { ["type"] = "image_url", ["image_url"] = new JsonObject { ["url"] = ImageData(url, budget) } };
+    }
+    private static string ImageData(string? url, ImageBudget budget)
+    {
+        if (string.IsNullOrEmpty(url)) throw new ArgumentException("image_url 缺少图片地址。");
+        if (!url.StartsWith("data:", StringComparison.OrdinalIgnoreCase)) throw new ArgumentException("Buddy 上游只接受 base64 data URL 图片（如 data:image/png;base64,...），不支持网络图片链接或文件引用。");
+        int comma = url.IndexOf(',');
+        if (comma is < 0 or > 64) throw new ArgumentException("图片 data URL 格式无效。");
+        string mime = url[5..comma].ToLowerInvariant() switch
+        {
+            "image/png;base64" => "image/png",
+            "image/jpeg;base64" or "image/jpg;base64" => "image/jpeg",
+            "image/webp;base64" => "image/webp",
+            _ => throw new ArgumentException("图片仅支持 PNG、JPEG、WebP 格式的 base64 data URL。")
+        };
+        var encoded = url.AsSpan(comma + 1);
+        if (encoded.Length > (MaxImageBytes + 2) / 3 * 4) throw new ArgumentException("单张图片不能超过 10 MB。");
+        // The alphabet check also refuses whitespace, which Base64.IsValid would skip over.
+        // IsValid checks the padding and yields the decoded size without decoding the image.
+        if (encoded.Length == 0 || encoded.Length % 4 != 0 || encoded.ContainsAnyExcept(Base64Alphabet) || !Base64.IsValid(encoded, out int size) || size == 0) throw new ArgumentException("图片 base64 数据无效。");
+        if (size > MaxImageBytes) throw new ArgumentException("单张图片不能超过 10 MB。");
+        budget.Bytes += size;
+        if (budget.Bytes > MaxTotalImageBytes) throw new ArgumentException("每次请求（含历史消息）的图片合计不能超过 20 MB。");
+        // Only the file signature is compared, so 16 characters (12 bytes) are decoded.
+        Span<byte> head = stackalloc byte[12];
+        if (!Convert.TryFromBase64Chars(encoded[..Math.Min(16, encoded.Length)], head, out int written)) throw new ArgumentException("图片 base64 数据无效。");
+        var data = head[..written];
+        bool matches = mime switch
+        {
+            "image/png" => data.StartsWith((ReadOnlySpan<byte>)[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
+            "image/jpeg" => data.StartsWith((ReadOnlySpan<byte>)[0xFF, 0xD8, 0xFF]),
+            _ => data.Length >= 12 && data.StartsWith("RIFF"u8) && data[8..12].SequenceEqual("WEBP"u8)
+        };
+        if (!matches) throw new ArgumentException("图片数据与 data URL 声明的格式不一致。");
+        string prefix = "data:" + mime + ";base64,";
+        return url.StartsWith(prefix, StringComparison.Ordinal) ? url : string.Concat(prefix, encoded);
+    }
+    private static JsonNode ResponsesUserContent(JsonNode? value)
+    {
+        if (value is JsonValue primitive && primitive.TryGetValue<string>(out var plain)) return JsonValue.Create(plain)!;
+        if (value is not JsonArray blocks) throw new ArgumentException("Responses 消息内容应为文本或内容块数组。");
+        var parts = new JsonArray();
+        foreach (var block in blocks)
+        {
+            if (block is not JsonObject item) throw new ArgumentException("Responses 内容块格式无效。");
+            switch (item["type"] is JsonValue kind && kind.TryGetValue<string>(out var type) ? type : null)
+            {
+                case "input_text" or "output_text" or "text":
+                    parts.Add(new JsonObject { ["type"] = "text", ["text"] = item["text"]?.DeepClone() }); break;
+                case "input_image":
+                    // Same strictness as Chat image_url parts, so a stray field fails instead of vanishing.
+                    foreach (var field in item)
+                        if (field.Key is not ("type" or "image_url" or "detail" or "file_id")) throw new ArgumentException($"input_image 不支持字段 {SafeName(field.Key)}，只能包含 type、image_url 与 detail。");
+                    if (item["file_id"] != null) throw new ArgumentException("Buddy 不支持 file_id 图片引用，请直接传入 base64 data URL。");
+                    // Responses takes the data URL itself; the Chat-style {"url": ...} object would
+                    // otherwise surface later as a misleading "missing image" error.
+                    if (item["image_url"] is not JsonValue address || !address.TryGetValue<string>(out var url)) throw new ArgumentException("input_image.image_url 应为 data URL 字符串，不使用 Chat 的 {\"url\": ...} 对象写法。");
+                    var image = new JsonObject { ["url"] = url };
+                    if (item["detail"] != null) image["detail"] = item["detail"]!.DeepClone();
+                    parts.Add(new JsonObject { ["type"] = "image_url", ["image_url"] = image }); break;
+                default: throw new ArgumentException("Buddy 暂不支持音频与文件内容；图片请使用 input_image。");
+            }
+        }
+        return parts;
     }
     private static bool Name(string value) => Regex.IsMatch(value, "^[A-Za-z0-9_-]{1,64}$", RegexOptions.CultureInvariant);
     private static bool Identifier(string value) => value.Length is > 0 and <= 256 && value.All(c => char.IsAsciiLetterOrDigit(c) || "_-.".Contains(c));
@@ -49,16 +164,22 @@ public static class BuddyProtocol
         if (json.RootElement.ValueKind != JsonValueKind.Object) throw new ArgumentException("工具参数必须是 JSON 对象。");
         return value;
     }
-    public static JsonObject Chat(JsonElement input, IReadOnlyList<BuddyModel> catalog)
+    // Deserializing from the element reads its UTF-8 bytes directly; GetRawText would first
+    // copy a request of up to 32 MB into a UTF-16 string twice that size.
+    private static JsonObject Mutable(JsonElement input) =>
+        input.ValueKind == JsonValueKind.Object ? JsonSerializer.Deserialize<JsonObject>(input)! : throw new ArgumentException("请求应为 JSON 对象。");
+    public static JsonObject Chat(JsonElement input, IReadOnlyList<BuddyModel> catalog) => Chat(Mutable(input), catalog);
+    // Validates and rewrites a request it owns in place; Responses() hands over the Chat
+    // request it built, so images are not serialized and parsed a second time.
+    private static JsonObject Chat(JsonObject request, IReadOnlyList<BuddyModel> catalog)
     {
-        if (input.ValueKind != JsonValueKind.Object) throw new ArgumentException("请求应为 JSON 对象。");
-        var request = JsonNode.Parse(input.GetRawText())!.AsObject(); Fields(request, ChatFields);
+        Fields(request, ChatFields);
         string model = request["model"]?.GetValue<string>() ?? "";
         var info = catalog.FirstOrDefault(m => m.Id == model) ?? throw new ArgumentException("请使用当前账号 /v1/models 返回的模型名称。");
         if (request["n"] != null && request["n"]!.GetValue<int>() != 1) throw new ArgumentException("Buddy 每次仅支持一个回答。");
         request.Remove("n");
         if (request["messages"] is not JsonArray messages || messages.Count == 0 || messages.Count > 1000) throw new ArgumentException("messages 不能为空，且最多 1000 条。");
-        var pending = new HashSet<string>(StringComparer.Ordinal); var ids = new HashSet<string>(StringComparer.Ordinal);
+        var pending = new HashSet<string>(StringComparer.Ordinal); var ids = new HashSet<string>(StringComparer.Ordinal); var images = new ImageBudget();
         foreach (var entry in messages)
         {
             if (entry is not JsonObject message) throw new ArgumentException("消息格式无效。");
@@ -74,7 +195,8 @@ public static class BuddyProtocol
             if (pending.Count > 0) throw new ArgumentException("请先回传上一轮全部工具结果。");
             if (role is not ("user" or "assistant" or "system" or "developer")) throw new ArgumentException("不支持的消息角色。");
             if (message["tool_call_id"] != null) throw new ArgumentException("仅 tool 消息可带 tool_call_id。");
-            string text = Text(message["content"], "text");
+            // Only user messages may carry images; every other role stays text-only.
+            string text = role == "user" ? "" : Text(message["content"], "text");
             if (message["tool_calls"] is JsonArray calls)
             {
                 if (role != "assistant" || calls.Count is < 1 or > 16) throw new ArgumentException("历史工具调用格式无效。");
@@ -90,7 +212,7 @@ public static class BuddyProtocol
             else
             {
                 if (message["tool_calls"] != null || message["content"] == null) throw new ArgumentException("消息缺少文本内容。");
-                message["content"] = text;
+                message["content"] = role == "user" ? UserContent(message["content"], images, info) : JsonValue.Create(text);
             }
             if (role == "assistant") message["reasoning_content"] = message["reasoning_content"]?.GetValue<string>() ?? "";
             else if (message["reasoning_content"] != null) throw new ArgumentException("仅 assistant 消息可带 reasoning_content。");
@@ -181,8 +303,7 @@ public static class BuddyProtocol
     }
     public static JsonObject Responses(JsonElement input, IReadOnlyList<BuddyModel> catalog)
     {
-        if (input.ValueKind != JsonValueKind.Object) throw new ArgumentException("请求应为 JSON 对象。");
-        var source = JsonNode.Parse(input.GetRawText())!.AsObject(); Fields(source, ResponseFields);
+        var source = Mutable(input); Fields(source, ResponseFields);
         if (source["previous_response_id"] != null) throw new ArgumentException("Buddy 使用无存储模式，请回传完整 input，不使用 previous_response_id。");
         if (source["store"] != null && source["store"]!.GetValue<bool>()) throw new ArgumentException("Buddy 不保存 Responses 会话，请使用 store: false。");
         // Encrypted reasoning is never produced here, so asking for it is harmless; other extras still fail.
@@ -237,12 +358,16 @@ public static class BuddyProtocol
             }
             if (type is not (null or "message")) throw new ArgumentException("Responses input 包含暂不支持的项目类型。");
             string role = turn["role"]?.GetValue<string>() ?? "";
-            string content = Text(turn["content"], "input_text", "output_text", "text");
             if (role == "assistant")
             {
-                var assistant = AssistantRound(); assistant["content"] = (assistant["content"]?.GetValue<string>() ?? "") + content;
+                var assistant = AssistantRound(); assistant["content"] = (assistant["content"]?.GetValue<string>() ?? "") + Text(turn["content"], "input_text", "output_text", "text");
             }
-            else { EndAssistantRound(); messages.Add(new JsonObject { ["role"] = role, ["content"] = content }); }
+            else
+            {
+                // input_image becomes a Chat image_url part; Chat() then validates it once.
+                EndAssistantRound();
+                messages.Add(new JsonObject { ["role"] = role, ["content"] = role == "user" ? ResponsesUserContent(turn["content"]) : JsonValue.Create(Text(turn["content"], "input_text", "output_text", "text")) });
+            }
         }
         if (reasoning.Length > 0) throw new ArgumentException("思考上下文后缺少对应的助手消息或工具调用。");
         if (source["tools"] != null)
@@ -269,7 +394,7 @@ public static class BuddyProtocol
             if (source["reasoning"] is not JsonObject options || options.Any(p => p.Key is not ("effort" or "summary")) || options["summary"]?.ToString() is not (null or "auto" or "concise" or "detailed")) throw new ArgumentException("Responses reasoning 参数无效。");
             if (options["effort"] != null) request["reasoning_effort"] = options["effort"]!.DeepClone();
         }
-        return Chat(JsonSerializer.SerializeToElement(request), catalog);
+        return Chat(request, catalog);
     }
     public static JsonObject Response(BuddyReply reply, string id, string model, long created)
     {

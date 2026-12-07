@@ -211,6 +211,18 @@ public partial class MainWindow
         TotalCount.Text = total.ToString("N0", CultureInfo.InvariantCulture);
         SuccessCount.Text = success.ToString("N0", CultureInfo.InvariantCulture);
         FailedCount.Text = failed.ToString("N0", CultureInfo.InvariantCulture);
+        // Green and red only once there is something to report; a row of coloured zeros reads as an alarm.
+        // Set only on a change, so the idle 2-second poll does not invalidate the text.
+        if ((success > 0) != successShown)
+        {
+            successShown = success > 0;
+            SuccessCount.SetResourceReference(TextBlock.ForegroundProperty, successShown ? "EpOkText" : "EpTertiary");
+        }
+        if ((failed > 0) != failedShown)
+        {
+            failedShown = failed > 0;
+            FailedCount.SetResourceReference(TextBlock.ForegroundProperty, failedShown ? "EpErrText" : "EpTertiary");
+        }
         // The 2-second poll repeats unchanged counts while idle; restarting the bars then would only wake the frame timer.
         var bars = CountBars.Of(total, success, failed);
         if (bars == shownBars) return;
@@ -221,6 +233,7 @@ public partial class MainWindow
     }
 
     private (double Total, double Success, double Failed)? shownBars;
+    private bool successShown, failedShown;
 
     private void SetBar(FrameworkElement bar, double value)
     {

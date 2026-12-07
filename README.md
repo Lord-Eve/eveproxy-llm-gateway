@@ -46,7 +46,7 @@ EveProxy（原 DeepSeek Desktop）是一个自包含的 Windows 11 桌面网关�
 | 服务通道 | 登录与凭据 | 默认模型 | 本地支持接口 | 工具调用与额度说明 | 接入文档 |
 | --- | --- | --- | --- | --- | --- |
 | `DeepAI Code` | 浏览器 OAuth / PKCE 或手动 `Api-Key` | `glm-5.3-flash` | `/v1/models`<br>`/v1/chat/completions`<br>`/v1/responses` | 支持思考归一化与函数工具；仅手动点按钮时查 Theos 额度，不自动签到 | [DeepAI Code 说明](docs/deepai.md) |
-| `CodeBuddy（国内版）` | 浏览器微信 / 手机号登录 | `deepseek-v4.1-flash` | `/v1/models`<br>`/v1/chat/completions`<br>`/v1/responses` | 动态模型目录（带套餐标注）、思考与函数工具；手动查积分 | [Buddy 说明](docs/buddy.md) |
+| `CodeBuddy（国内版）` | 浏览器微信 / 手机号登录 | `deepseek-v4.1-flash` | `/v1/models`<br>`/v1/chat/completions`<br>`/v1/responses` | 动态模型目录（带套餐标注）、思考、函数工具与图片输入；手动查积分 | [Buddy 说明](docs/buddy.md) |
 | `WorkBuddy（国际版）` | 浏览器 Google 账号登录 | `deepseek-v4.1-flash` | `/v1/models`<br>`/v1/chat/completions`<br>`/v1/responses` | 与国内版分别保存令牌与区域端点；手动查积分 | [Buddy 说明](docs/buddy.md) |
 | `Grok OAuth` | xAI 官方页 PKCE 登录（兼容粘贴授权码） | `grok-build` | `/v1/models`<br>`/v1/chat/completions`<br>`/v1/responses` | 原生函数工具；内存缓存加密思考（最多 128 条 / 30 分钟） | [Grok 说明](docs/grok.md) |
 | `智谱清言` | 浏览器提取 `chatglm_refresh_token` | `qingyan-default` | `/v1/models`<br>`/v1/chat/completions` | 多账号并行、防积压超时、提示词桥接外部 MCP 工具、可选会话续接 | [清言说明](docs/qingyan.md) |

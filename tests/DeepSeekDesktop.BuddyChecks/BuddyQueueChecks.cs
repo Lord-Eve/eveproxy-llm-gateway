@@ -47,6 +47,38 @@ internal static class BuddyQueueChecks
             using var completed = await first;
             Check(completed.IsSuccessStatusCode, "Queue timeout must not cancel the active request.");
         }
+
+        settings = Fixture();
+        handler = new DelayedBuddy(Timeout.InfiniteTimeSpan);
+        await using (var gateway = new BuddyGateway(settings, handler: handler, requestTimeout: TimeSpan.FromSeconds(30), queueTimeout: TimeSpan.FromSeconds(30)))
+        {
+            await gateway.StartAsync();
+            using var api = Api(settings);
+            var running = SendAsync(api);
+            await handler.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var waiting = Enumerable.Range(0, 8).Select(_ => SendAsync(api)).ToArray();
+            await Task.Delay(TimeSpan.FromSeconds(1.5));
+            // The probe announces a 1 MB body but never sends it. A full queue must turn it away
+            // before reading the body; reading first would hold it until the queue timeout.
+            using var probe = new TcpClient();
+            await probe.ConnectAsync(IPAddress.Loopback, settings.Port);
+            var stream = probe.GetStream();
+            await stream.WriteAsync(Encoding.ASCII.GetBytes($"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:{settings.Port}\r\nAuthorization: Bearer {settings.ApiKey}\r\nContent-Type: application/json\r\nContent-Length: 1048576\r\n\r\n{{\"model\":\"deepseek-v4.1-flash\",\"messages\":["));
+            string status = "";
+            try
+            {
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                var buffer = new byte[64];
+                status = Encoding.ASCII.GetString(buffer, 0, await stream.ReadAsync(buffer, deadline.Token));
+            }
+            catch (OperationCanceledException) { }
+            Check(status.StartsWith("HTTP/1.1 429", StringComparison.Ordinal), "A full queue must refuse a request before reading its body.");
+            handler.Release.TrySetResult();
+            using var done = await running;
+            var queued = await Task.WhenAll(waiting);
+            Check(done.IsSuccessStatusCode && queued.All(r => r.IsSuccessStatusCode) && handler.Calls == 9, "The eight queued requests must still run once the active request finishes.");
+            foreach (var response in queued) response.Dispose();
+        }
         return checks;
     }
 

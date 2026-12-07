@@ -32,6 +32,11 @@ public sealed class StageScaler : Decorator
             : !double.IsNaN(ViewportHeight) && ViewportHeight > 0 ? ViewportHeight
             : DesignHeight;
         double factor = measuredFactor = Factor(viewport);
+        // The window sets text in Display mode (glyphs snapped to the pixel grid), which distorts under a scale
+        // transform; while the stage is shrunk its text goes back to Ideal mode. Set before measuring the child,
+        // whose text metrics depend on it.
+        var mode = factor < 1 ? TextFormattingMode.Ideal : TextFormattingMode.Display;
+        if (TextOptions.GetTextFormattingMode(this) != mode) TextOptions.SetTextFormattingMode(this, mode);
         Child.Measure(new Size(double.PositiveInfinity, Math.Max(viewport / factor, DesignHeight)));
         return new Size(Child.DesiredSize.Width * factor, Math.Max(viewport, DesignHeight * factor));
     }
