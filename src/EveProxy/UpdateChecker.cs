@@ -30,17 +30,24 @@ public static class UpdateChecker
             directReason = ex is UriFormatException ? "代理地址无效" : UpdateLookup.Describe(ex);
         }
         string[] list = { "api", "--hostname", "github.com", "repos/" + UpdateFeed.Repository + "/releases?per_page=100" };
+        var limit = TimeSpan.FromSeconds(15);
         for (int attempt = 0; ; attempt++)
         {
-            try { return UpdateFeed.Latest(await RunGhAsync(list, TimeSpan.FromSeconds(15), cancellationToken, proxyUrl).ConfigureAwait(false)); }
-            catch (Exception ex) when (ex is TimeoutException or InvalidOperationException && attempt == 0 && !ex.Message.Contains("未安装", StringComparison.Ordinal))
+            try { return UpdateFeed.Latest(await RunGhAsync(list, limit, cancellationToken, proxyUrl).ConfigureAwait(false)); }
+            // A missing or signed-out CLI fails the same way every time; only other failures are tried again.
+            catch (Exception ex) when (attempt == 0 && (ex is TimeoutException || ex is GhException { Deterministic: false }))
             {
                 await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is TimeoutException or InvalidOperationException or InvalidDataException or JsonException)
+            catch (Exception ex) when (ex is TimeoutException or GhException or InvalidDataException or JsonException)
             {
-                // Keep the cause, not the advice that follows it in the CLI message.
-                string ghReason = ex is JsonException ? "返回内容无效" : ex.Message.Split(["，请", "；也可"], 2, StringSplitOptions.None)[0].TrimEnd('。');
+                string ghReason = ex switch
+                {
+                    GhException gh => gh.Reason.Length > 0 ? gh.Reason : "未说明原因",
+                    TimeoutException => $"{limit.TotalSeconds:0} 秒内未完成",
+                    JsonException => "返回内容无效",
+                    _ => ex.Message.TrimEnd('。')
+                };
                 throw new InvalidOperationException($"未能读取更新信息：直接访问 GitHub 失败（{directReason.TrimEnd('。')}），GitHub CLI 备用方式也失败（{ghReason}）。请检查网络或代理设置后重试，或前往下载页查看。");
             }
         }
@@ -50,7 +57,8 @@ public static class UpdateChecker
     private static HttpClient CreateClient(string proxyUrl)
     {
         var handler = new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false };
-        if (proxyUrl.Length > 0) { handler.UseProxy = true; handler.Proxy = new WebProxy(proxyUrl); }
+        // Local addresses bypass it, matching NO_PROXY in ApplyProxy.
+        if (proxyUrl.Length > 0) { handler.UseProxy = true; handler.Proxy = new WebProxy(proxyUrl, BypassOnLocal: true); }
         var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
         http.DefaultRequestHeaders.UserAgent.Add(UpdateLookup.UserAgent(App.Version));
         return http;
@@ -82,7 +90,7 @@ public static class UpdateChecker
         try { process.Start(); }
         catch (Win32Exception)
         {
-            throw new InvalidOperationException("本机未安装 GitHub CLI；也可打开发布页手动更新。");
+            throw new GhException("本机未安装 GitHub CLI；也可打开发布页手动更新。", "本机未安装 GitHub CLI", deterministic: true);
         }
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(limit);
@@ -92,7 +100,12 @@ public static class UpdateChecker
             var errors = process.StandardError.ReadToEndAsync(timeout.Token);
             await Task.WhenAll(output, errors, process.WaitForExitAsync(timeout.Token)).ConfigureAwait(false);
             if (process.ExitCode != 0)
-                throw new InvalidOperationException($"GitHub CLI 执行失败{UpdateLookup.GhReason(await errors.ConfigureAwait(false))}，请确认网络或代理设置后重试。");
+            {
+                string reason = UpdateLookup.GhReason(await errors.ConfigureAwait(false));
+                if (reason == UpdateLookup.GhSignedOut)
+                    throw new GhException("GitHub CLI 未登录，请先运行 gh auth login；也可打开发布页手动更新。", reason, deterministic: true);
+                throw new GhException(reason.Length > 0 ? $"GitHub CLI 执行失败（{reason}），请确认网络或代理设置后重试。" : "GitHub CLI 执行失败，请确认网络或代理设置后重试。", reason, deterministic: false);
+            }
             return await output.ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -105,4 +118,12 @@ public static class UpdateChecker
                 try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { } catch (Win32Exception) { }
         }
     }
+}
+
+// A failed GitHub CLI run: Reason is the short cause (or empty); Deterministic marks failures that repeat on retry,
+// such as a CLI that is not installed or not signed in.
+public sealed class GhException(string message, string reason, bool deterministic) : InvalidOperationException(message)
+{
+    public string Reason { get; } = reason;
+    public bool Deterministic { get; } = deterministic;
 }

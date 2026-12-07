@@ -34,8 +34,9 @@ public static class UpdateLookup
         foreach (var product in UpdateProduct.Known)
         {
             Uri Asset(string name) => new(releases, $"download/v{version}/{Uri.EscapeDataString(name)}");
-            Task<long?> Size(string name) => RetryAsync(token => SizeAsync(http, Asset(name), token), delays, limit, cancellation);
-            // All five assets are checked at once; each check takes two round trips (the redirect, then the file).
+            Task<long?> Size(string name) => SizeAsync(http, Asset(name), delays, limit, cancellation);
+            // All five assets are checked at once; each check takes two requests (the redirect, then the file),
+            // each with its own time limit and retries.
             var packageSize = Size(product.Package(version) + ".zip");
             var manifestSize = Size(UpdateManifest.FileName(version, product));
             var componentSizes = UpdateManifest.Names.Select(c => Size(UpdateManifest.PackageName(version, c, product))).ToArray();
@@ -58,7 +59,8 @@ public static class UpdateLookup
         var target = location.IsAbsoluteUri ? location : new Uri(releases, location);
         string prefix = new Uri(releases, "tag/v").AbsolutePath;
         string path = target.AbsolutePath;
-        if (target.Host != releases.Host || !path.StartsWith(prefix, StringComparison.Ordinal) ||
+        if (Uri.Compare(target, releases, UriComponents.SchemeAndServer, UriFormat.Unescaped, StringComparison.OrdinalIgnoreCase) != 0 ||
+            target.UserInfo.Length > 0 || !path.StartsWith(prefix, StringComparison.Ordinal) ||
             !Version.TryParse(path[prefix.Length..], out var version) || version.Build < 0 || version.Revision >= 0)
             throw new InvalidDataException("GitHub 返回的最新版本地址格式不正确。");
         return version;
@@ -76,30 +78,43 @@ public static class UpdateLookup
     }
 
     // The size of a published asset, or null when the release has no such asset. HEAD requests follow the
-    // download redirect without transferring the file; an empty asset counts as missing, as in UpdateFeed.Latest.
-    private static async Task<long?> SizeAsync(HttpClient http, Uri uri, CancellationToken cancellation)
+    // download redirect without transferring the file; an empty asset counts as missing, as in UpdateFeed.Latest,
+    // and so does a 404 at any hop (an interrupted upload). Each hop is limited and retried on its own, so a failed
+    // TLS handshake with the download host does not repeat the request to github.com.
+    private static async Task<long?> SizeAsync(HttpClient http, Uri uri, IReadOnlyList<TimeSpan> delays, TimeSpan limit, CancellationToken cancellation)
     {
+        bool loopbackOrigin = uri.IsLoopback;
         for (int hop = 0; hop <= MaxRedirects; hop++)
         {
-            using var request = new HttpRequestMessage(HttpMethod.Head, uri);
-            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation).ConfigureAwait(false);
-            int status = (int)response.StatusCode;
-            if (status is 301 or 302 or 303 or 307 or 308)
+            var current = uri;
+            var head = await RetryAsync(token => HeadAsync(http, current, token), delays, limit, cancellation).ConfigureAwait(false);
+            if (head.Status is 301 or 302 or 303 or 307 or 308)
             {
-                var next = response.Headers.Location ?? throw new InvalidDataException("GitHub 返回的下载地址无效。");
-                uri = next.IsAbsoluteUri ? next : new Uri(uri, next);
-                if (uri.Scheme is not ("https" or "http")) throw new InvalidDataException("GitHub 返回的下载地址无效。");
+                var next = head.Location ?? throw new InvalidDataException("GitHub 返回的下载地址无效。");
+                uri = next.IsAbsoluteUri ? next : new Uri(current, next);
+                // Without automatic redirects nothing else stops a downgrade to http, or a hop to this machine.
+                // Plain http and loopback hosts belong to a local test origin only (Origin).
+                if (uri.UserInfo.Length > 0 || (loopbackOrigin ? uri.Scheme is not ("http" or "https") || !uri.IsLoopback : uri.Scheme != "https" || uri.IsLoopback))
+                    throw new InvalidDataException("GitHub 返回的下载地址无效。");
                 continue;
             }
-            if (status == 404 && hop == 0) return null;
-            if (response.IsSuccessStatusCode)
-            {
-                long? length = response.Content.Headers.ContentLength;
-                return length is null ? 0 : length > 0 ? length : null;
-            }
-            throw Unexpected(response.StatusCode);
+            if (head.Status == 404) return null;
+            if (head.Status is >= 200 and < 300) return head.Length is null ? 0 : head.Length > 0 ? head.Length : null;
+            throw Unexpected((HttpStatusCode)head.Status);
         }
         throw new InvalidDataException("GitHub 下载地址跳转次数过多。");
+    }
+
+    private sealed record Head(int Status, Uri? Location, long? Length);
+
+    private static async Task<Head> HeadAsync(HttpClient http, Uri uri, CancellationToken cancellation)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Head, uri);
+        using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation).ConfigureAwait(false);
+        int status = (int)response.StatusCode;
+        // Thrown here, inside the retried request, so that 429/5xx are retried like a failed connection.
+        if (status is 429 or >= 500) throw Unexpected(response.StatusCode);
+        return new Head(status, response.Headers.Location, response.Content.Headers.ContentLength);
     }
 
     private static Exception Unexpected(HttpStatusCode status) => (int)status is 429 or >= 500
@@ -145,20 +160,28 @@ public static class UpdateLookup
         _ => "网络连接失败"
     };
 
-    // The last line the GitHub CLI wrote to stderr, such as "net/http: TLS handshake timeout", in parentheses;
-    // request URLs are dropped and the text kept short. Empty when nothing usable remains.
+    // The cause in what the GitHub CLI wrote to stderr, such as "net/http: TLS handshake timeout": the first line
+    // left after dropping hint lines (URLs, "Alternatively, ..."), with a request's "Get "<url>": " prefix removed and
+    // the text kept short. A CLI that is not signed in is named as such. Empty when nothing usable remains.
     public static string GhReason(string stderr)
     {
-        string line = stderr.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).LastOrDefault() ?? "";
-        if (line.StartsWith("Get \"", StringComparison.Ordinal) || line.StartsWith("Head \"", StringComparison.Ordinal))
+        if (stderr.Contains("gh auth login", StringComparison.Ordinal)) return GhSignedOut;
+        foreach (string raw in stderr.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
-            int colon = line.LastIndexOf("\": ", StringComparison.Ordinal);
-            line = colon >= 0 ? line[(colon + 3)..] : "";
+            string line = raw;
+            if (line.StartsWith("Get \"", StringComparison.Ordinal) || line.StartsWith("Head \"", StringComparison.Ordinal))
+            {
+                int colon = line.LastIndexOf("\": ", StringComparison.Ordinal);
+                line = colon >= 0 ? line[(colon + 3)..] : "";
+            }
+            line = new string(line.Where(c => !char.IsControl(c)).ToArray()).Trim();
+            if (line.Length == 0 || line.Contains("://", StringComparison.Ordinal) || line.StartsWith("Alternatively,", StringComparison.OrdinalIgnoreCase)) continue;
+            return line.Length > 120 ? line[..120] + "…" : line;
         }
-        line = new string(line.Where(c => !char.IsControl(c)).ToArray()).Trim();
-        if (line.Contains("://", StringComparison.Ordinal)) line = "";
-        return line.Length == 0 ? "" : "（" + (line.Length > 120 ? line[..120] + "…" : line) + "）";
+        return "";
     }
+
+    public const string GhSignedOut = "GitHub CLI 未登录";
 
     public static ProductInfoHeaderValue UserAgent(string version) => new("EveProxy", version);
 }

@@ -528,16 +528,18 @@ Check(CountBars.Of(5, 9, -1) == (1, 1, 0.02), "Out-of-range counts must stay wit
     string releases = "https://github.com/" + UpdateFeed.Repository + "/releases/";
     Check(UpdateLookup.ParseLatestLocation(new Uri(releases), new Uri(releases + "tag/v1.4.0")) == new Version(1, 4, 0) &&
           UpdateLookup.ParseLatestLocation(new Uri(releases), new Uri("/" + UpdateFeed.Repository + "/releases/tag/v2.0.1", UriKind.Relative)) == new Version(2, 0, 1), "The latest redirect must yield the tag's version.");
-    foreach (string bad in new[] { "https://github.com/other/repo/releases/tag/v9.0.0", "https://evil.example/" + UpdateFeed.Repository + "/releases/tag/v9.0.0", releases + "tag/v1.4", releases + "tag/v1.4.0.1", releases + "tag/latest" })
+    foreach (string bad in new[] { "https://github.com/other/repo/releases/tag/v9.0.0", "https://evil.example/" + UpdateFeed.Repository + "/releases/tag/v9.0.0", releases + "tag/v1.4", releases + "tag/v1.4.0.1", releases + "tag/latest",
+        "http://github.com/" + UpdateFeed.Repository + "/releases/tag/v9.0.0", "https://github.com:8443/" + UpdateFeed.Repository + "/releases/tag/v9.0.0", "https://x@github.com/" + UpdateFeed.Repository + "/releases/tag/v9.0.0" })
     {
         bool refused = false; try { UpdateLookup.ParseLatestLocation(new Uri(releases), new Uri(bad)); } catch (InvalidDataException) { refused = true; }
         Check(refused, $"A latest redirect to {bad} must be refused.");
     }
 
     // The stub publishes v1.4.0: `assets` maps asset names to sizes; downloads redirect to a second host, as GitHub's do.
-    async Task<(DesktopRelease? Release, Exception? Error, StubGitHub Stub)> Lookup(Dictionary<string, long> assets, Func<int, Exception?>? latestFailure = null, string? latestTag = "v1.4.0", TimeSpan? latestDelay = null)
+    async Task<(DesktopRelease? Release, Exception? Error, StubGitHub Stub)> Lookup(Dictionary<string, long> assets, Func<int, Exception?>? latestFailure = null, string? latestTag = "v1.4.0", TimeSpan? latestDelay = null, Action<StubGitHub>? configure = null)
     {
         var stub = new StubGitHub(releases, assets, latestFailure, latestTag, latestDelay);
+        configure?.Invoke(stub);
         using var http = new HttpClient(stub);
         try { return (await UpdateLookup.LatestAsync(http, UpdateLookup.GitHub, CancellationToken.None, [TimeSpan.Zero, TimeSpan.Zero], TimeSpan.FromMilliseconds(300)), null, stub); }
         catch (Exception ex) { return (null, ex, stub); }
@@ -580,9 +582,28 @@ Check(CountBars.Of(5, 9, -1) == (1, 1, 0.02), "Out-of-range counts must stay wit
     (found, error, var denied) = await Lookup(Split(UpdateProduct.EveProxy), _ => new HttpRequestException("forbidden", null, System.Net.HttpStatusCode.Forbidden));
     Check(denied.Gets == 1, "A 4xx answer must not be retried.");
 
-    Check(UpdateLookup.GhReason("Get \"https://api.github.com/repos/x/releases?per_page=100\": net/http: TLS handshake timeout\n") == "（net/http: TLS handshake timeout）" &&
-          UpdateLookup.GhReason("Get \"https://api.github.com/x\": unexpected EOF") == "（unexpected EOF）" && UpdateLookup.GhReason("") == "" &&
+    Check(UpdateLookup.GhReason("Get \"https://api.github.com/repos/x/releases?per_page=100\": net/http: TLS handshake timeout\n") == "net/http: TLS handshake timeout" &&
+          UpdateLookup.GhReason("Get \"https://api.github.com/x\": unexpected EOF") == "unexpected EOF" && UpdateLookup.GhReason("") == "" &&
           UpdateLookup.GhReason("see https://example.test/token") == "", "gh errors must keep the cause and drop URLs.");
+    Check(UpdateLookup.GhReason("error connecting to api.github.com\ncheck your internet connection or https://www.githubstatus.com\n") == "error connecting to api.github.com",
+          "In gh's two-line network error the cause is the first line, not the status-page hint.");
+    Check(UpdateLookup.GhReason("To get started with GitHub CLI, please run:  gh auth login\nAlternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.\n") == UpdateLookup.GhSignedOut &&
+          UpdateLookup.GhReason("HTTP 502\nAlternatively, try again later") == "HTTP 502", "A signed-out gh must be named, and Alternatively hints dropped.");
+
+    // Review fixes: each redirect hop is checked, a 404 after the redirect is a missing asset, and every request has
+    // its own limit and retries.
+    foreach (string target in new[] { "http://release-assets.example.test/", "https://127.0.0.1/", "https://localhost/", "https://u:p@release-assets.example.test/" })
+    {
+        (found, error, _) = await Lookup(Split(UpdateProduct.EveProxy), configure: g => g.DownloadBase = target);
+        Check(error is InvalidDataException, $"A download redirect to {target} must be refused.");
+    }
+    (found, error, _) = await Lookup(Split(UpdateProduct.EveProxy), configure: g => g.MissingAtStorage.Add("EveProxy-1.4.0-win-x64-runtime.zip"));
+    Check(error == null && found is { Split: false, PackageSize: 110_000_000 }, "A component that 404s after the redirect must count as missing, leaving the full package.");
+    (found, error, _) = await Lookup(Split(UpdateProduct.EveProxy), configure: g => g.HopDelay = TimeSpan.FromMilliseconds(200));
+    Check(error == null && found?.Split == true, "Two hops that each stay within the limit must succeed even when together they exceed it.");
+    (found, error, var hopRetry) = await Lookup(Split(UpdateProduct.EveProxy), configure: g => g.FailOnceAtStorage = "EveProxy-1.4.0-win-x64-app.zip");
+    Check(error == null && found?.Split == true && hopRetry.FirstHopHits["EveProxy-1.4.0-win-x64-app.zip"] == 1 && hopRetry.StorageHits["EveProxy-1.4.0-win-x64-app.zip"] == 2,
+          "A failure at the download host must retry that hop only, without asking github.com again.");
 }
 Console.WriteLine($"PASS: {assertions} core checks");
 
@@ -593,6 +614,11 @@ sealed class StubGitHub(string releases, Dictionary<string, long> assets, Func<i
 {
     public int Gets;
     public readonly List<string> Methods = [], Paths = [];
+    public string DownloadBase = "https://release-assets.example.test/";
+    public readonly HashSet<string> MissingAtStorage = [];
+    public TimeSpan HopDelay = TimeSpan.Zero;
+    public string? FailOnceAtStorage;
+    public readonly Dictionary<string, int> FirstHopHits = [], StorageHits = [];
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellation)
     {
         string url = request.RequestUri!.AbsoluteUri;
@@ -611,15 +637,23 @@ sealed class StubGitHub(string releases, Dictionary<string, long> assets, Func<i
         if (request.Method == HttpMethod.Head && url.StartsWith(prefix, StringComparison.Ordinal))
         {
             string name = Uri.UnescapeDataString(url[prefix.Length..]);
+            lock (Methods) FirstHopHits[name] = FirstHopHits.GetValueOrDefault(name) + 1;
+            await Task.Delay(HopDelay, cancellation);
             if (!assets.ContainsKey(name)) return new HttpResponseMessage(System.Net.HttpStatusCode.NotFound);
             var redirect = new HttpResponseMessage(System.Net.HttpStatusCode.Found);
-            redirect.Headers.Location = new Uri("https://release-assets.example.test/" + Uri.EscapeDataString(name));
+            redirect.Headers.Location = new Uri(DownloadBase + Uri.EscapeDataString(name));
             return redirect;
         }
         if (request.Method == HttpMethod.Head && request.RequestUri.Host == "release-assets.example.test")
         {
+            string name = Uri.UnescapeDataString(request.RequestUri.AbsolutePath.TrimStart('/'));
+            int hits;
+            lock (Methods) hits = StorageHits[name] = StorageHits.GetValueOrDefault(name) + 1;
+            await Task.Delay(HopDelay, cancellation);
+            if (name == FailOnceAtStorage && hits == 1) throw new HttpRequestException(HttpRequestError.SecureConnectionError, "TLS handshake timeout");
+            if (MissingAtStorage.Contains(name)) return new HttpResponseMessage(System.Net.HttpStatusCode.NotFound);
             var ok = new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new ByteArrayContent([]) };
-            ok.Content.Headers.ContentLength = assets[Uri.UnescapeDataString(request.RequestUri.AbsolutePath.TrimStart('/'))];
+            ok.Content.Headers.ContentLength = assets[name];
             return ok;
         }
         return new HttpResponseMessage(System.Net.HttpStatusCode.NotFound);
