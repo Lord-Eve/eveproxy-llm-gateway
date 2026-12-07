@@ -36,7 +36,7 @@ EveProxy 桌面壳层 (WPF / .NET 10 / WPF-UI)
 - `tests/EveProxy.GatewayChecks` / `GrokChecks` / `BuddyChecks` / `DeepAiChecks`：各 C# 通道的本地回环鉴权、OAuth PKCE、流式转换与函数工具闭环（全部连接模拟上游）。
 - `tests/EveProxy.UiChecks`：WPF 视觉树布局、双主题资源绑定、剪贴板占用重试与状态机约束。
 - `tests/EveProxy.UpdateChecks` 与 `tests/release-workflow-checks.ps1`：临时目录更新替换、占用回滚、运行时补丁更新后清理旧版本文件、组件包与完整包一致，以及 GitHub Release 工作流（含组件包与清单）防覆盖逻辑。清单解析、按已安装文件选择组件、组件包逐文件校验由核心检查覆盖。
-- `tests/EveProxy.E2E`：通过 UI 自动化驱动打包后的真实程序，覆盖首次运行、读屏方式导航、账号与设置校验、通道切换、最小宽度布局、托盘与单实例、服务启停与记忆、`--tray` / `--start-service`、本地 API 鉴权与仅回环监听，以及控件无障碍名称（临时数据目录、虚构凭据、伪造 `gh`）。
+- `tests/EveProxy.E2E`：通过 UI 自动化驱动打包后的真实程序，覆盖首次运行、读屏方式导航、账号与设置校验、通道切换、最小宽度布局、托盘与单实例、服务启停与记忆、`--tray` / `--start-service`、本地 API 鉴权与仅回环监听，以及控件无障碍名称（临时数据目录、虚构凭据、伪造 `gh`；检查更新的直接读取指向已关闭的本机端口，以覆盖回退到 `gh` 的路径）。
 - `verification/`：Lean 证明分层与依赖、本地 API 信任边界、更新路径不触及 `settings.dpapi`、安装目录与更新会话不重叠、ZIP 条目不逃逸；事实由脚本从工程与源码提取。TLA+ 模型检查服务启停与 `ServiceDesired` 记忆、三进程更新与回滚（含把删除旧运行时多余文件纳入替换事务）、清言调度与会话续接。详见 [形式化验证](../verification/README.md)。
 - 真实 Win11 多显示器 DPI、托盘交互及真实上游账号登录、验证码与额度表现仍须人工验收。
 

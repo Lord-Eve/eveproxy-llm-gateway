@@ -1,5 +1,11 @@
 # 更新记录
 
+## 未发布
+
+- 检查更新改为直接读取 GitHub 发布页的跳转：`/releases/latest` 指向的版本号，以及该版本各发布包的下载地址与大小，不再需要 GitHub CLI，也不调用 GitHub API，不受其每小时次数限制，每次只传输几 KB（此前每次通过 `gh` 拉取约 200 KB 的全部版本列表）。每个请求限时 8 秒，遇到 TLS 握手失败、连接中途断开、代理连接失败、超时或 GitHub 返回 429/5xx 时自动重试，共试 3 次。在经 Clash 访问 GitHub 的本机实测中，改动前通过 `gh` 检查约每 3~5 次失败 1 次，改动后连续 8 次均成功，每次约 2.3 秒。
+- 直接读取失败时，退回原来通过 GitHub CLI 读取版本列表的方式（失败时再试 1 次）。两种方式都失败时，提示分别写出原因（例如「与 GitHub 的 TLS 握手失败」「net/http: TLS handshake timeout」），不再只显示笼统的「请确认网络及 GitHub CLI 的仓库访问权限」。
+- 下载更新包仍通过 GitHub CLI，本次未改动。
+
 ## 1.3.0 — 2026-12-07
 
 - 正式改名为 EveProxy：程序改为 `EveProxy.exe` 与 `EveProxy.Updater.exe`，发布包改为 `EveProxy-{版本}-win-x64*.zip`，源码项目、命名空间与检查项目同步改名。从 1.2.3 过渡版在软件内更新时，软件目录中旧的 `DeepSeekDesktop.exe` 与 `DeepSeekDesktop.Updater.exe` 在同一次安装中移除，软件目录 `source\src\` 下随附的旧名源码目录也一并清理：先备份，新版启动失败时随回滚恢复，并重新启动恢复后的旧版程序。指向 `DeepSeekDesktop.exe` 的快捷方式、任务栏固定和开机启动脚本需要改指向 `EveProxy.exe`。
