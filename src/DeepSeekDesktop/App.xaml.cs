@@ -40,6 +40,7 @@ public partial class App : Application
             else if (!startInTray && !updateSession) MessageBox.Show("EveProxy 已在运行，请从系统托盘打开。", "EveProxy");
             Shutdown(); return;
         }
+        if (!updateSession) PrivateStorage.MigrateLegacyRoot();
         base.OnStartup(e);
         var window = new MainWindow();
         if (startInTray) window.StartInTray(); else window.Show();
@@ -51,7 +52,9 @@ public partial class App : Application
     {
         static string Normalize(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)).ToUpperInvariant();
         string root = Normalize(PrivateStorage.Root);
-        return Environment.UserName + (root == Normalize(PrivateStorage.DefaultRoot) ? "" : "-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(root)))[..16]);
+        // The legacy folder is the same default data before and after its one-time move, and an older build uses it.
+        bool standard = root == Normalize(PrivateStorage.DefaultRoot) || root == Normalize(PrivateStorage.LegacyRoot);
+        return Environment.UserName + (standard ? "" : "-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(root)))[..16]);
     }
     protected override void OnExit(ExitEventArgs e) { startRequestWait?.Unregister(null); startRequest?.Dispose(); instance?.Dispose(); base.OnExit(e); }
 }

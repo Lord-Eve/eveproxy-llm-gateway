@@ -5,7 +5,7 @@
 ```text
 EveProxy 桌面壳层 (WPF / .NET 10 / WPF-UI)
   │
-  ├─ %LOCALAPPDATA%\DeepSeekDesktop\settings.dpapi (当前用户 DPAPI + 私有 ACL)
+  ├─ %LOCALAPPDATA%\EveProxy\settings.dpapi (当前用户 DPAPI + 私有 ACL)
   │
   ├─ 进程内 C# 本地网关 (DeepSeekDesktop.Gateway / ILocalGateway)
   │    ├─ 127.0.0.1:22217/v1 ──► 接入客户端 (独立本地 API Key)

@@ -33,10 +33,10 @@ internal static class UpdateService
                 // Download only the components whose files differ from this installation.
                 progress.Report(new("正在读取更新清单，可取消…"));
                 await DownloadAsync(release, session, [release.ManifestName], 0, "更新清单", "", progress, cancellation, proxyUrl);
-                var manifest = UpdateManifest.Parse(File.ReadAllText(Path.Combine(session, release.ManifestName)), release.Version);
+                var manifest = UpdateManifest.Parse(File.ReadAllText(Path.Combine(session, release.ManifestName)), release.Version, release.Names);
                 progress.Report(new("正在比对已安装的运行时与引擎，可取消…"));
                 var needed = await Task.Run(() => manifest.Needed(install, cancellation), cancellation);
-                string[] packages = needed.Select(c => UpdateManifest.PackageName(release.Version, c.Name)).ToArray();
+                string[] packages = needed.Select(c => UpdateManifest.PackageName(release.Version, c.Name, release.Names)).ToArray();
                 long total = needed.All(c => release.ComponentSizes!.GetValueOrDefault(c.Name) > 0) ? needed.Sum(c => release.ComponentSizes![c.Name]) : 0;
                 string what = string.Join("、", needed.Select(c => UpdateManifest.Label(c.Name)));
                 progress.Report(DownloadWatch.Report(0, total, what, manifest.Unchanged(needed)));
@@ -47,7 +47,7 @@ internal static class UpdateService
                     foreach (var component in needed)
                     {
                         cancellation.ThrowIfCancellationRequested();
-                        UpdatePackage.ExtractComponent(Path.Combine(session, UpdateManifest.PackageName(release.Version, component.Name)), release.Version, component, staged);
+                        UpdatePackage.ExtractComponent(Path.Combine(session, UpdateManifest.PackageName(release.Version, component.Name, release.Names)), release.Version, component, staged, release.Names);
                     }
                 }, cancellation);
             }
@@ -59,15 +59,16 @@ internal static class UpdateService
                 await Task.Run(() =>
                 {
                     cancellation.ThrowIfCancellationRequested();
-                    UpdatePackage.ExtractVerified(Path.Combine(session, release.PackageName), Path.Combine(session, release.PackageName + ".sha256"), release.Version, staged);
+                    UpdatePackage.ExtractVerified(Path.Combine(session, release.PackageName), Path.Combine(session, release.PackageName + ".sha256"), release.Version, staged, release.Names);
                 }, cancellation);
             }
-            string actual = FileVersionInfo.GetVersionInfo(Path.Combine(staged, UpdatePackage.Executable)).ProductVersion?.Split('+')[0] ?? "";
+            string actual = FileVersionInfo.GetVersionInfo(Path.Combine(staged, release.Names.Executable)).ProductVersion?.Split('+')[0] ?? "";
             if (actual != release.Version.ToString()) throw new InvalidDataException("更新程序版本与发布版本不一致。");
             cancellation.ThrowIfCancellationRequested();
-            string stagedHelper = Path.Combine(session, "staged", UpdatePackage.Updater);
+            // The new release's own updater installs it; it carries the release's names, which may differ from this build's.
+            string stagedHelper = Path.Combine(session, "staged", release.Names.Updater);
             if (!File.Exists(stagedHelper)) throw new InvalidDataException("更新包缺少更新组件。");
-            File.Copy(stagedHelper, Path.Combine(session, UpdatePackage.Updater), true);
+            File.Copy(stagedHelper, Path.Combine(session, release.Names.Updater), true);
             using var process = Process.GetCurrentProcess();
             var plan = new UpdatePlan(process.Id, process.StartTime.ToUniversalTime().Ticks, install, session, release.Version.ToString(), resumeService());
             File.WriteAllText(Path.Combine(session, "plan.json"), JsonSerializer.Serialize(plan, UpdatePlanJsonContext.Default.UpdatePlan));
@@ -107,7 +108,8 @@ internal static class UpdateService
 
     public static void Launch(string session)
     {
-        var info = new ProcessStartInfo(Path.Combine(session, UpdatePackage.Updater)) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = session };
+        string helper = UpdateProduct.Known.Select(p => Path.Combine(session, p.Updater)).FirstOrDefault(File.Exists) ?? throw new IOException("未找到更新组件。");
+        var info = new ProcessStartInfo(helper) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = session };
         info.ArgumentList.Add(Path.Combine(session, "plan.json"));
         using var updater = Process.Start(info) ?? throw new IOException("未能启动更新组件。");
     }

@@ -12,8 +12,9 @@ public sealed record UpdatePlan(int ParentId, long ParentStarted, string Install
 
 public static class UpdatePackage
 {
-    public const string Executable = "DeepSeekDesktop.exe";
-    public const string Updater = "DeepSeekDesktop.Updater.exe";
+    // This build's own program names (UpdateProduct.Current).
+    public static string Executable => UpdateProduct.Current.Executable;
+    public static string Updater => UpdateProduct.Current.Updater;
     // The desktop's private .NET runtime folder (AppHostRelativeDotNet in tools/publish-windows.ps1).
     public const string RuntimeFolder = "runtime";
     internal const int MaxFiles = 20000;
@@ -35,16 +36,17 @@ public static class UpdatePackage
         target = Path.GetFullPath(target); session = Path.GetFullPath(session);
         if (Path.GetPathRoot(target) == Path.TrimEndingDirectorySeparator(target) ||
             Directory.Exists(Path.Combine(target, ".git")) || File.Exists(Path.Combine(target, ".git")) ||
-            !File.Exists(Path.Combine(target, Executable)) ||
+            !UpdateProduct.Known.Any(p => File.Exists(Path.Combine(target, p.Executable))) ||
             target.Equals(session, StringComparison.OrdinalIgnoreCase) || Within(target, session) || Within(session, target))
             throw new IOException("请在独立软件目录运行更新；不能更新 Git 工作区、磁盘根目录或覆盖更新缓存。");
         NoLinks(target); NoLinks(session);
     }
 
     // The full release package: the fallback when a release has no split components, and what users unpack by hand.
-    public static void ExtractVerified(string zip, string checksum, Version version, string destination)
+    public static void ExtractVerified(string zip, string checksum, Version version, string destination, UpdateProduct? product = null)
     {
-        string expectedName = $"DeepSeekDesktop-{version}-win-x64.zip";
+        product ??= UpdateProduct.Current;
+        string expectedName = product.Package(version) + ".zip";
         string[] hash = File.ReadAllText(checksum).Trim().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         if (hash.Length != 2 || hash[1] != expectedName || hash[0].Length != 64 || !hash[0].All(Uri.IsHexDigit)) throw new InvalidDataException("更新包校验文件格式不正确。");
         using (var file = File.OpenRead(zip))
@@ -52,9 +54,9 @@ public static class UpdatePackage
         NoLinks(destination);
         if (Directory.Exists(destination)) throw new IOException("更新暂存目录已经存在。");
         using var archive = ZipFile.OpenRead(zip);
-        var files = ReadEntries(archive, version);
+        var files = ReadEntries(archive, version, product);
         var names = files.Select(f => f.Relative).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach (string required in new[] { Executable, Updater, "engine/ds-free-api.exe", "engine-lock.json" })
+        foreach (string required in new[] { product.Executable, product.Updater, "engine/ds-free-api.exe", "engine-lock.json" })
             if (!names.Contains(required)) throw new InvalidDataException("更新包缺少必要程序文件。");
         if (!names.Any(IsHostResolver)) throw new InvalidDataException("更新包缺少程序运行时。");
         // Validate the whole archive before creating any extracted file.
@@ -74,11 +76,11 @@ public static class UpdatePackage
     // One split component of a release. The package must hold exactly the files the release manifest lists for
     // the component, and each file must have the manifest's SHA-256; its files are added to the staging
     // directory, which the other downloaded components share (components never share a path).
-    public static void ExtractComponent(string zip, Version version, UpdateComponent component, string destination)
+    public static void ExtractComponent(string zip, Version version, UpdateComponent component, string destination, UpdateProduct? product = null)
     {
         NoLinks(destination);
         using var archive = ZipFile.OpenRead(zip);
-        var files = ReadEntries(archive, version);
+        var files = ReadEntries(archive, version, product ?? UpdateProduct.Current);
         if (files.Count != component.Files.Count || files.Any(f => !component.Files.ContainsKey(f.Relative)))
             throw new InvalidDataException("更新组件与更新清单不一致。");
         // Validate the whole package before creating any extracted file. Contents are hashed while extracting, and an
@@ -117,9 +119,9 @@ public static class UpdatePackage
     }
 
     // Every file entry of a release archive, by '/'-separated path relative to the package folder.
-    private static List<(ZipArchiveEntry Entry, string Relative)> ReadEntries(ZipArchive archive, Version version)
+    private static List<(ZipArchiveEntry Entry, string Relative)> ReadEntries(ZipArchive archive, Version version, UpdateProduct product)
     {
-        string prefix = $"DeepSeekDesktop-{version}-win-x64/";
+        string prefix = product.Package(version) + "/";
         var files = new List<(ZipArchiveEntry Entry, string Relative)>();
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         long expanded = 0;

@@ -711,6 +711,9 @@ internal static class Program
             Check(ScopeFor(serviceData) == ScopeFor(serviceData + Path.DirectorySeparatorChar) && ScopeFor(serviceData) == ScopeFor(serviceData.ToUpperInvariant()), "Spellings of one data directory must share a single instance.");
             string defaultRoot = (string)storage.GetProperty("DefaultRoot")!.GetValue(null)!;
             Check(ScopeFor(defaultRoot) == ScopeFor(null) && ScopeFor(defaultRoot + Path.DirectorySeparatorChar) == ScopeFor(null) && ScopeFor(serviceData) != ScopeFor(null), "The default data directory must have one identity whether implicit or explicit; other directories stay separate.");
+            string legacyRoot = (string)storage.GetProperty("LegacyRoot")!.GetValue(null)!;
+            Check(ScopeFor(legacyRoot) == ScopeFor(null) && ScopeFor(defaultRoot) == ScopeFor(null) && !legacyRoot.Equals(defaultRoot, StringComparison.OrdinalIgnoreCase),
+                "The legacy and the new default data folder must share one instance, before and after the move and with an older build.");
             var shellRoot = (FrameworkElement)window.FindName("ShellRoot");
             ServiceVisual ServiceStateOf() => (ServiceVisual)typeof(MainWindow).GetProperty("ServiceState", flags)!.GetValue(window)!;
             string VisualStateName() => VisualStateManager.GetVisualStateGroups(shellRoot).Cast<VisualStateGroup>().Single(g => g.Name == "ServiceStates").CurrentState?.Name ?? "";            var boundAccount = new Account { Name = "bound fixture", Enabled = false };

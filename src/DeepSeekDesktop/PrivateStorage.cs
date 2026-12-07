@@ -12,8 +12,31 @@ namespace DeepSeekDesktop;
 
 internal static class PrivateStorage
 {
-    public static string DefaultRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DeepSeekDesktop");
-    public static string Root => Path.GetFullPath(Environment.GetEnvironmentVariable("DEEPSEEK_DESKTOP_DATA_DIR") ?? DefaultRoot);
+    private static string LocalData => Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+    public static string DefaultRoot => Path.Combine(LocalData, "EveProxy");
+    // Builds up to 1.2.x kept their data here; MigrateLegacyRoot moves it to DefaultRoot once.
+    public static string LegacyRoot => Path.Combine(LocalData, "DeepSeekDesktop");
+    private static string? Explicit => Environment.GetEnvironmentVariable("DEEPSEEK_DESKTOP_DATA_DIR");
+    // Until the move succeeds (a file may still be open, or an update restart is in progress), the legacy folder stays in use.
+    public static string Root => Path.GetFullPath(Explicit ?? (!Directory.Exists(DefaultRoot) && Directory.Exists(LegacyRoot) ? LegacyRoot : DefaultRoot));
+
+    // Called by the single running instance before anything reads or creates the data directory. Never during an
+    // update restart: the update session and its running updater live under the legacy folder until that update completes.
+    public static bool MigrateLegacyRoot() => Explicit == null && MoveLegacyRoot(LegacyRoot, DefaultRoot);
+
+    // One rename on the same volume keeps the private ACL and the DPAPI-protected settings (no path-bound entropy)
+    // intact, and never leaves a second copy of the credentials behind. Any failure leaves both folders as they were.
+    internal static bool MoveLegacyRoot(string legacy, string target)
+    {
+        try
+        {
+            if (Directory.Exists(target) || File.Exists(target) || !Directory.Exists(legacy) || (File.GetAttributes(legacy) & FileAttributes.ReparsePoint) != 0) return false;
+            Directory.Move(legacy, target);
+            return true;
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+    }
     public static string SettingsPath => Path.Combine(Root, "settings.dpapi");
 
     public static void SecureDirectory(string path)
