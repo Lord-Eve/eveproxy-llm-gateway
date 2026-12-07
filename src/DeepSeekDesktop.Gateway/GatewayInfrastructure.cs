@@ -99,13 +99,14 @@ internal static class GatewayHost
         return true;
     }
 
-    public static JsonElement FormatStatus(string resource, int total, int success, int failed, int idle, int busy, int error, int invalid) => resource switch
+    public static JsonElement FormatStatus(string resource, int total, int success, int failed, int idle, int busy, int error, int invalid, int blocked = 0) => resource switch
     {
         "stats" => JsonSerializer.SerializeToElement(new { total_requests = total, success_requests = success, failed_requests = failed }),
-        "status" => JsonSerializer.SerializeToElement(new { idle, busy, error, invalid }),
+        "status" => JsonSerializer.SerializeToElement(new { idle, busy, error, invalid, blocked }),
         _ => throw new ArgumentException("不支持的状态资源。")
     };
 
+    // state: 0 idle, 1 busy, 2 error, 3 invalid credentials, 4 exit network refused upstream.
     public static JsonElement FormatSingleSlotStatus(string resource, int total, int success, int failed, int state) =>
-        FormatStatus(resource, total, success, failed, state == 0 ? 1 : 0, state == 1 ? 1 : 0, state == 2 ? 1 : 0, state == 3 ? 1 : 0);
+        FormatStatus(resource, total, success, failed, state == 0 ? 1 : 0, state == 1 ? 1 : 0, state == 2 ? 1 : 0, state == 3 ? 1 : 0, state == 4 ? 1 : 0);
 }
