@@ -1,5 +1,20 @@
 # 验证记录
 
+## v1.2.0 Buddy 图片输入与界面排版统一
+
+2026-12-07，PR Lord-Eve/eveproxy-llm-gateway#19 压缩合并后，main 的内容与该 PR 的最后提交 `f005777`（已处理评审意见）完全相同，该提交通过 GitHub Actions（[Windows CI 记录](https://github.com/Lord-Eve/eveproxy-llm-gateway/actions/runs/47776718268)）。`windows-latest` 上通过的检查：
+
+- 323 项 Buddy 检查，新增：图片 data URL 的格式、文件头、大小与张数限制，历史消息中的图片计入限额，非 `user` 消息与目录声明不支持图片的模型在本机拒绝，`image_url` 与 `input_image` 的字段规则，1.5 MB 图片经本地 API 原样到达模拟上游，上游请求体不转义 base64 与中文，队列已满时在读取请求体之前返回 429。
+- 224 项 WPF 界面检查（排版改动后 EndpointBox 与 Key 仍使用等宽字体资源，参考 Key 宽度按窗口的文字渲染模式测量）。
+- 206 项核心检查、15 项 Windows 原生检查、18 项引擎契约检查、100 项清言网关检查、53 项 Grok 检查、168 项 DeepAI Code 检查、33 项发布流程场景、38 项更新检查。
+- 336 项端到端界面检查；三个组件包合起来与完整包逐文件一致，共 736 个文件（程序 108、运行时 625、引擎 3）。
+
+`ubuntu-latest` 上通过的检查：Lean 4.36.0 检查 80 条定理，其中 35 条针对提取的事实；8 个 TLC 模型配置。
+
+本机实测内存（2 张 9.9 MB 随机字节 PNG，请求体 25.2 MB，`GC.GetTotalAllocatedBytes` 统计整次请求）：处理评审意见前 Chat 分配 640 MB、Responses 909 MB，之后两者均为 262 MB；峰值工作集增量由 +261 MB、+434 MB 降到 +159 MB；上游请求体由 28,458,343 字节降到 26,400,338 字节。
+
+未验证：真实 CodeBuddy、WorkBuddy 账号的图片识别效果与积分消耗；新排版在 Win11 真实窗口与 150%、200% 缩放下的观感（只有离屏渲染截图）。
+
 ## v1.1.0 Baby Blue 界面改版、.NET 10 与按组件更新
 
 ### 界面改版

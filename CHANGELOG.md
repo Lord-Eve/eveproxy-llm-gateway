@@ -1,6 +1,6 @@
 # 更新记录
 
-## 未发布
+## 1.2.0 — 2026-12-07
 
 - CodeBuddy（国内版）与 WorkBuddy（国际版）支持图片输入：Chat Completions 的 `image_url` 与 Responses 的 `input_image` 内容块放在 `user` 消息中，以 base64 data URL（PNG、JPEG、WebP）转发给上游。此前这两个通道会直接拒绝图片。网络图片链接、`file_id` 引用、音频与文件仍明确拒绝。
 - 图片在本机解码检查后才发送：base64 不合法、文件头与声明格式不符、单张超过 10 MB、每次请求超过 20 张或合计超过 20 MB 时返回 400，不发给上游，不消耗积分。模型目录明确标注不支持图片的模型同样在本机拒绝；`/v1/models` 新增 `supports_images` 字段显示目录标注。`image_url` 内容块与 Responses 的 `input_image` 按同一套规则检查字段，多余字段、写错位置的 `detail`、在 Responses 里沿用 Chat 的 `{"url": ...}` 对象写法都会指出具体问题，不会被悄悄丢弃或误报为缺少图片。
