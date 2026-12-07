@@ -70,8 +70,13 @@ public sealed class BuddyClient(HttpClient http, Account account, Action<string,
                 int code = BuddyHttp.Code(json.RootElement);
                 if (code != 0) throw BuddyHttp.Failure(product, (int)response.StatusCode, code);
                 foreach (var model in ParseModels(json.RootElement))
-                    // Only /v3/config carries plan tiers; keep the richer first entry but adopt its tier.
-                    if (!models.TryAdd(model.Id, model) && model.Tier != null && models[model.Id].Tier == null) models[model.Id] = models[model.Id] with { Tier = model.Tier };
+                    // Only /v3/config carries plan tiers; keep the richer first entry but adopt
+                    // its tier and any image capability the first catalog left unstated.
+                    if (!models.TryAdd(model.Id, model))
+                    {
+                        var known = models[model.Id];
+                        models[model.Id] = known with { Tier = known.Tier ?? model.Tier, SupportsImages = known.SupportsImages ?? model.SupportsImages };
+                    }
             }
             catch (UpstreamException ex) when (ex.Status is not (401 or 503)) { failure = ex; }
             catch (HttpRequestException) { failure = new UpstreamException(502, product.Name + "模型目录连接失败，请检查网络。"); }
@@ -139,7 +144,8 @@ public sealed class BuddyClient(HttpClient http, Account account, Action<string,
                 string value = BuddyHttp.Text(reasoning, "defaultEffort");
                 if (value is "none" or "low" or "medium" or "high" or "xhigh" or "max") defaultEffort = value;
             }
-            bool images = entry.ValueKind == JsonValueKind.Object && entry.TryGetProperty("supportsImages", out var imageValue) && imageValue.ValueKind == JsonValueKind.True;
+            bool? images = entry.ValueKind == JsonValueKind.Object && entry.TryGetProperty("supportsImages", out var imageValue)
+                ? imageValue.ValueKind switch { JsonValueKind.True => true, JsonValueKind.False => false, _ => null } : null;
             result.Add(new(id, name.Length is > 0 and <= 160 && !name.Any(char.IsControl) ? name : id, PositiveInt(entry, "maxInputTokens"), PositiveInt(entry, "maxOutputTokens"), images, efforts, defaultEffort, tiers.TryGetValue(id, out var gated) ? gated.Label : null));
         }
         return result;

@@ -38,7 +38,8 @@ public sealed class BuddyGateway : ILocalGateway
     public async Task StartAsync(CancellationToken cancellation = default)
     {
         if (app != null || lifetime.IsCancellationRequested) throw new InvalidOperationException("Buddy 服务已启动或已停止，请重新创建服务。");
-        app = GatewayHost.BuildLoopbackServer(settings.Port, HandleAsync);
+        // Base64 images need a larger body than the 1 MB used by text-only gateways.
+        app = GatewayHost.BuildLoopbackServer(settings.Port, HandleAsync, BuddyProtocol.MaxRequestBytes);
         try
         {
             await app.StartAsync(cancellation);
@@ -62,7 +63,7 @@ public sealed class BuddyGateway : ILocalGateway
             if (!await GatewayHost.CheckLocalAccessAsync(context, settings.ApiKey, ready, "Buddy 服务尚未就绪。", "buddy_error", cancellation.Token)) return;
             if (context.Request.Method == "GET" && context.Request.Path == "/v1/models")
             {
-                await context.Response.WriteAsJsonAsync(new { @object = "list", data = models.Select(m => new { id = m.Id, @object = "model", owned_by = settings.Provider, name = m.Tier == null ? m.Name : $"{m.Name}（{m.Tier}）", tier = m.Tier, max_input_tokens = m.MaxInputTokens, max_output_tokens = m.MaxOutputTokens, reasoning_efforts = m.ReasoningEfforts }).ToArray() }, cancellation.Token); return;
+                await context.Response.WriteAsJsonAsync(new { @object = "list", data = models.Select(m => new { id = m.Id, @object = "model", owned_by = settings.Provider, name = m.Tier == null ? m.Name : $"{m.Name}（{m.Tier}）", tier = m.Tier, max_input_tokens = m.MaxInputTokens, max_output_tokens = m.MaxOutputTokens, reasoning_efforts = m.ReasoningEfforts, supports_images = m.SupportsImages }).ToArray() }, cancellation.Token); return;
             }
             bool responses = context.Request.Path == "/v1/responses";
             if (context.Request.Method != "POST" || !responses && context.Request.Path != "/v1/chat/completions") { await ErrorAsync(context, 404, "不支持的接口。", cancellation.Token); return; }
@@ -117,7 +118,7 @@ public sealed class BuddyGateway : ILocalGateway
             if (counted) { Interlocked.Increment(ref failed); Volatile.Write(ref state, ex is UpstreamException { Status: 401 } ? 3 : ex is OperationCanceledException ? 0 : 2); }
             if (context.RequestAborted.IsCancellationRequested || lifetime.IsCancellationRequested) return;
             int status = ex switch { UpstreamException upstream => upstream.Status, BadHttpRequestException bad => bad.StatusCode, JsonException or ArgumentException or InvalidOperationException or KeyNotFoundException or FormatException => 400, OperationCanceledException => 504, _ => 502 };
-            string message = ex switch { UpstreamException or ArgumentException => ex.Message, OperationCanceledException => acquired ? "Buddy 上游请求超时。" : "Buddy 排队或读取请求超时。", JsonException or InvalidOperationException or KeyNotFoundException or FormatException => "请求字段或 JSON 格式无效。", BadHttpRequestException => "请求体无效或超过 1 MB。", _ => "Buddy 连接失败，请检查网络。" };
+            string message = ex switch { UpstreamException or ArgumentException => ex.Message, OperationCanceledException => acquired ? "Buddy 上游请求超时。" : "Buddy 排队或读取请求超时。", JsonException or InvalidOperationException or KeyNotFoundException or FormatException => "请求字段或 JSON 格式无效。", BadHttpRequestException => $"请求体无效或超过 {BuddyProtocol.MaxRequestBytes / 1024 / 1024} MB。", _ => "Buddy 连接失败，请检查网络。" };
             if (counted) log?.Invoke(message);
             try { await ErrorAsync(context, status, message, context.RequestAborted); } catch (Exception failure) when (failure is IOException or OperationCanceledException) { }
         }

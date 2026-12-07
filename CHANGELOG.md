@@ -1,5 +1,11 @@
 # 更新记录
 
+## 未发布
+
+- CodeBuddy（国内版）与 WorkBuddy（国际版）支持图片输入：Chat Completions 的 `image_url` 与 Responses 的 `input_image` 内容块放在 `user` 消息中，以 base64 data URL（PNG、JPEG、WebP）转发给上游。此前这两个通道会直接拒绝图片。网络图片链接、`file_id` 引用、音频与文件仍明确拒绝。
+- 图片在本机解码检查后才发送：base64 不合法、文件头与声明格式不符、单张超过 10 MB、每次请求超过 20 张或合计超过 20 MB 时返回 400，不发给上游，不消耗积分。模型目录明确标注不支持图片的模型同样在本机拒绝；`/v1/models` 新增 `supports_images` 字段显示目录标注。
+- Buddy 通道的本地请求体上限由 1 MB 提高到 32 MB，以容纳 base64 图片；其他通道保持 1 MB。
+
 ## 1.1.0 — 2026-12-06
 
 - GitHub 仓库由 `Lord-Eve/deepseek-desktop` 改名为 `Lord-Eve/eveproxy-llm-gateway`，软件内检查更新与下载更新包改从新地址获取，仓库地址在源码中只定义一处（`UpdateFeed.Repository`）；已安装的旧版本仍通过 GitHub 的仓库跳转检查和下载更新。发布包名 `DeepSeekDesktop-{版本}-win-x64.zip`、可执行文件名与 `%LOCALAPPDATA%\DeepSeekDesktop` 数据目录保持不变。

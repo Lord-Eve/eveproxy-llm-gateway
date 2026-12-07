@@ -83,6 +83,45 @@ var encryptedInclude = new JsonObject { ["model"] = catalog[0].Id, ["input"] = "
 Check(!BuddyProtocol.Responses(Element(encryptedInclude), catalog).ContainsKey("include"), "Requesting encrypted reasoning must be accepted without forwarding include upstream.");
 Bad(() => BuddyProtocol.Responses(Element(new JsonObject { ["model"] = catalog[0].Id, ["input"] = "你好", ["include"] = new JsonArray("message.output_text.logprobs") }), catalog), "Other unsupported include extras must still fail explicitly.");
 
+// Image input: base64 data URLs only, validated locally before any upstream call.
+string Png(int extra = 0) { var bytes = new byte[8 + extra]; new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }.CopyTo(bytes, 0); return "data:image/png;base64," + Convert.ToBase64String(bytes); }
+string jpg = "data:image/jpg;base64," + Convert.ToBase64String(new byte[] { 0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10 });
+string webp = "data:image/webp;base64," + Convert.ToBase64String("RIFF\0\0\0\0WEBPVP8 "u8.ToArray());
+JsonObject TextPart(string text) => new() { ["type"] = "text", ["text"] = text };
+JsonObject ImagePart(string url, string? detail = null) { var image = new JsonObject { ["url"] = url }; if (detail != null) image["detail"] = detail; return new JsonObject { ["type"] = "image_url", ["image_url"] = image }; }
+JsonObject UserTurn(params JsonNode[] parts) => new() { ["role"] = "user", ["content"] = new JsonArray(parts) };
+JsonObject Vision(params JsonNode[] parts) => new() { ["model"] = catalog[0].Id, ["messages"] = new JsonArray(UserTurn(parts)) };
+var visionModel = catalog[0] with { SupportsImages = true }; var unknownModel = catalog[0] with { SupportsImages = null };
+var visionChat = BuddyProtocol.Chat(Element(Vision(TextPart("图里是什么？"), ImagePart(Png(), "auto"))), [visionModel]);
+var visionParts = visionChat["messages"]![1]!["content"] as JsonArray;
+Check(visionParts?.Count == 2 && visionParts[0]!["type"]?.ToString() == "text" && visionParts[0]!["text"]?.ToString() == "图里是什么？" && visionParts[1]!["type"]?.ToString() == "image_url" && visionParts[1]!["image_url"]!["url"]?.ToString() == Png() && visionParts[1]!["image_url"]!.AsObject().Count == 1, "User images must reach the upstream as ordered image_url parts with the same data URL and without the undocumented detail hint.");
+Check(BuddyProtocol.Chat(Element(Vision(TextPart("鲸"), TextPart("鱼"))), catalog)["messages"]![1]!["content"]?.ToString() == "鲸鱼", "Text-only block arrays must keep their flattened string form, even for models without images.");
+var shorthand = BuddyProtocol.Chat(Element(Vision(new JsonObject { ["type"] = "image_url", ["image_url"] = jpg }, ImagePart(webp))), [unknownModel]);
+Check(shorthand["messages"]![1]!["content"]![0]!["image_url"]!["url"]?.ToString() == jpg.Replace("image/jpg", "image/jpeg") && shorthand["messages"]![1]!["content"]![1]!["image_url"]!["url"]?.ToString() == webp, "String image_url, image/jpg aliases and WebP must be accepted when the catalog leaves image support unstated.");
+Bad(() => BuddyProtocol.Chat(Element(Vision(ImagePart(Png()))), catalog), "A model whose catalog entry declares no image support must refuse images locally.");
+foreach (var (url, label) in new[] { ("https://fixture.example/a.png", "remote link"), ("data:image/gif;base64,R0lGODlhAQABAAAAACw=", "gif"), (Png().Replace("image/png", "image/jpeg"), "mismatched format"), ("data:image/png;base64,iVBORw0KGgoA AAA", "whitespace"), ("data:image/png;base64,****", "invalid base64"), ("data:image/png,iVBORw0KGgo=", "not base64"), ("data:image/png;base64,", "empty"), ("", "missing") })
+    Bad(() => BuddyProtocol.Chat(Element(Vision(ImagePart(url))), [visionModel]), $"Image data URL case '{label}' must fail before contacting the upstream.");
+Bad(() => BuddyProtocol.Chat(Element(Vision(ImagePart(Png(), "ultra"))), [visionModel]), "Unknown image detail levels must fail.");
+Bad(() => BuddyProtocol.Chat(Element(Vision(new JsonObject { ["type"] = "image_url", ["image_url"] = new JsonObject { ["url"] = Png(), ["file_id"] = "file_fixture" } })), [visionModel]), "Unknown image_url fields must fail.");
+Bad(() => BuddyProtocol.Chat(Element(Vision(new JsonObject { ["type"] = "input_audio", ["input_audio"] = new JsonObject { ["data"] = "AAAA", ["format"] = "wav" } })), [visionModel]), "Audio input must still fail explicitly.");
+foreach (string role in new[] { "system", "developer", "assistant" })
+    Bad(() => BuddyProtocol.Chat(Element(new JsonObject { ["model"] = catalog[0].Id, ["messages"] = new JsonArray(new JsonObject { ["role"] = role, ["content"] = new JsonArray(ImagePart(Png())) }, new JsonObject { ["role"] = "user", ["content"] = "你好" }) }), [visionModel]), $"Images in {role} messages must fail; only user messages may carry images.");
+JsonNode[] Images(int count, int extra = 0) => Enumerable.Range(0, count).Select(_ => (JsonNode)ImagePart(Png(extra))).ToArray();
+Check(BuddyProtocol.Chat(Element(Vision(Images(20))), [visionModel])["messages"]![1]!["content"]!.AsArray().Count == 20, "Twenty images per request must be accepted.");
+Bad(() => BuddyProtocol.Chat(Element(new JsonObject { ["model"] = catalog[0].Id, ["messages"] = new JsonArray(UserTurn(Images(11)), new JsonObject { ["role"] = "assistant", ["content"] = "看到了" }, UserTurn(Images(10))) }), [visionModel]), "The image count limit must include images resent in history.");
+Check(BuddyProtocol.Chat(Element(Vision(ImagePart(Png(10 * 1024 * 1024 - 8)))), [visionModel])["messages"]![1]!["content"]!.AsArray().Count == 1, "A 10 MB image must be accepted.");
+Bad(() => BuddyProtocol.Chat(Element(Vision(ImagePart(Png(10 * 1024 * 1024 - 7)))), [visionModel]), "A single image above 10 MB must fail.");
+Bad(() => BuddyProtocol.Chat(Element(Vision(Images(3, 7 * 1024 * 1024))), [visionModel]), "Images totalling more than 20 MB must fail.");
+JsonObject ResponsesUser(params JsonNode[] parts) => new() { ["model"] = catalog[0].Id, ["input"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = new JsonArray(parts) }) };
+var responsesImage = BuddyProtocol.Responses(Element(ResponsesUser(new JsonObject { ["type"] = "input_text", ["text"] = "描述图片" }, new JsonObject { ["type"] = "input_image", ["image_url"] = webp, ["detail"] = "high" })), [visionModel]);
+var responsesParts = responsesImage["messages"]![1]!["content"] as JsonArray;
+Check(responsesParts?.Count == 2 && responsesParts[0]!["text"]?.ToString() == "描述图片" && responsesParts[1]!["type"]?.ToString() == "image_url" && responsesParts[1]!["image_url"]!["url"]?.ToString() == webp && responsesParts[1]!["image_url"]!.AsObject().Count == 1, "Responses input_image must become a validated Chat image_url part.");
+Check(BuddyProtocol.Responses(Element(ResponsesUser(new JsonObject { ["type"] = "input_text", ["text"] = "鲸" }, new JsonObject { ["type"] = "input_text", ["text"] = "鱼" })), catalog)["messages"]![1]!["content"]?.ToString() == "鲸鱼", "Responses text-only user blocks must stay a flattened string.");
+Bad(() => BuddyProtocol.Responses(Element(ResponsesUser(new JsonObject { ["type"] = "input_image", ["file_id"] = "file_fixture" })), [visionModel]), "Responses file_id image references must fail.");
+Bad(() => BuddyProtocol.Responses(Element(ResponsesUser(new JsonObject { ["type"] = "input_file", ["file_data"] = "AAAA" })), [visionModel]), "Responses file input must still fail explicitly.");
+Bad(() => BuddyProtocol.Responses(Element(ResponsesUser(new JsonObject { ["type"] = "input_image", ["image_url"] = webp })), catalog), "Responses images must also respect a catalog that declares no image support.");
+Bad(() => BuddyProtocol.Responses(Element(new JsonObject { ["model"] = catalog[0].Id, ["instructions"] = "简短回答", ["input"] = new JsonArray(new JsonObject { ["role"] = "system", ["content"] = new JsonArray(new JsonObject { ["type"] = "input_image", ["image_url"] = webp }) }) }), [visionModel]), "Responses images outside user messages must fail.");
+
 foreach (string provider in new[] { Providers.CodeBuddy, Providers.WorkBuddy })
 {
     var settings = Fixture(provider); var handler = new FakeBuddy(provider); var logs = new List<string>();
@@ -219,6 +258,32 @@ foreach (var effortCase in effortCases)
     using var response = await Send(api, DefaultRequest());
     Check(response.IsSuccessStatusCode && handler.LastRequest!["reasoning_effort"]?.ToString() == effortCase.Expected, "Incomplete or inconsistent remote reasoning metadata must still allow a default mock-stream model call.");
 }
+var visionSettings = Fixture(Providers.WorkBuddy); var visionHandler = new FakeBuddy(Providers.WorkBuddy) { Mode = "text", CatalogImages = true };
+await using (var gateway = new BuddyGateway(visionSettings, handler: visionHandler))
+{
+    await gateway.StartAsync(); using var api = Api(visionSettings);
+    using (var response = await api.GetAsync("models"))
+    {
+        var json = JsonNode.Parse(await response.Content.ReadAsStringAsync())!;
+        Check(json["data"]![0]!["supports_images"]?.GetValue<bool>() == true, "Image support declared only by /v3/config must survive the catalog merge and be listed.");
+    }
+    string large = Png(1536 * 1024);
+    using (var response = await Send(api, Vision(TextPart("描述图片"), ImagePart(large))))
+    {
+        var parts = visionHandler.LastRequest?["messages"]?[1]?["content"] as JsonArray;
+        Check(response.IsSuccessStatusCode && parts?.Count == 2 && parts[1]!["image_url"]!["url"]?.ToString() == large, "A 1.5 MB image above the former 1 MB body limit must reach the mock upstream intact.");
+    }
+    var responsesBody = ResponsesUser(new JsonObject { ["type"] = "input_text", ["text"] = "描述图片" }, new JsonObject { ["type"] = "input_image", ["image_url"] = webp });
+    using (var response = await Send(api, responsesBody, "responses"))
+        Check(response.IsSuccessStatusCode && visionHandler.LastRequest?["messages"]?[1]?["content"]?[1]?["image_url"]?["url"]?.ToString() == webp, "The local Responses endpoint must forward input_image as a Chat image_url part.");
+}
+var blindSettings = Fixture(); var blindHandler = new FakeBuddy(Providers.CodeBuddy) { Mode = "text", CatalogImages = false };
+await using (var gateway = new BuddyGateway(blindSettings, handler: blindHandler))
+{
+    await gateway.StartAsync(); using var api = Api(blindSettings);
+    using var response = await Send(api, Vision(ImagePart(Png())));
+    Check((int)response.StatusCode == 400 && blindHandler.Requests == 0 && JsonNode.Parse(await response.Content.ReadAsStringAsync())?["error"]?["message"]?.ToString().Contains("不支持图片") == true,"Images for a model declared without image support must fail locally without an upstream call.");
+}
 var quotaSettings = Fixture(quota: 1); var quotaHandler = new FakeBuddy(Providers.CodeBuddy) { Mode = "text" };
 await using (var gateway = new BuddyGateway(quotaSettings, handler: quotaHandler))
 {
@@ -246,6 +311,7 @@ sealed class FakeBuddy(string provider) : HttpMessageHandler
     public string Mode = "calls";
     public string[]? CatalogEfforts = ["low", "medium", "high", "xhigh", "max"];
     public string? CatalogDefaultEffort = "high";
+    public bool? CatalogImages;
     public int Requests, Refreshes, Catalogs;
     public JsonObject? LastRequest;
     private bool retried;
@@ -259,7 +325,10 @@ sealed class FakeBuddy(string provider) : HttpMessageHandler
         if (path is "/console/enterprises/personal/models" or "/v3/config")
         {
             Catalogs++;
-            return Json(new { code = 0, data = new { models = new object[] { new { id = "deepseek-v4.1-flash", name = "DeepSeek V4.1 Flash", maxInputTokens = 1000000, maxOutputTokens = 128000, reasoning = new { supportedEfforts = CatalogEfforts, defaultEffort = CatalogDefaultEffort } }, new { id = "completion-fixture", maxOutputTokens = 128 } }, agents = new[] { new { name = "craft", models = new[] { "deepseek-v4.1-flash" } } } } });
+            var catalogBody = JsonSerializer.SerializeToNode(new { code = 0, data = new { models = new object[] { new { id = "deepseek-v4.1-flash", name = "DeepSeek V4.1 Flash", maxInputTokens = 1000000, maxOutputTokens = 128000, reasoning = new { supportedEfforts = CatalogEfforts, defaultEffort = CatalogDefaultEffort } }, new { id = "completion-fixture", maxOutputTokens = 128 } }, agents = new[] { new { name = "craft", models = new[] { "deepseek-v4.1-flash" } } } } })!;
+            // Only the second catalog states image support, so the merge must adopt it.
+            if (path == "/v3/config" && CatalogImages is bool images) catalogBody["data"]!["models"]![0]!["supportsImages"] = images;
+            return Json(catalogBody);
         }
         if (path == "/v2/plugin/auth/token/refresh") { Refreshes++; return Json(new { code = 0, data = new { accessToken = "fixture-buddy-access-rotated", refreshToken = "fixture-buddy-refresh-rotated", expiresIn = 3600, refreshExpiresIn = 86400, domain = expected } }); }
         if (path != "/v2/chat/completions") throw new Exception("Unexpected upstream request in the gateway contract.");
