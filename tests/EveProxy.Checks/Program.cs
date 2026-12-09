@@ -52,6 +52,9 @@ Check(ServiceLaunch.ShouldStart(false, true, false) && ServiceLaunch.ShouldStart
 Check(ServiceLaunch.ShouldStart(false, false, true), "An update must restore a service that was running.");
 Check(ServiceLaunch.AfterUpdateResume(null, true) == true && ServiceLaunch.AfterUpdateResume(null, false) == null, "Updating from a version without the field must record only a running service.");
 Check(ServiceLaunch.AfterUpdateResume(false, true) == false && ServiceLaunch.AfterUpdateResume(true, false) == true, "An update must not overwrite a recorded choice.");
+Check(ServiceLaunch.RetryDelay(0) == TimeSpan.FromSeconds(10) && ServiceLaunch.RetryDelays.Zip(ServiceLaunch.RetryDelays.Skip(1)).All(p => p.First <= p.Second), "Automatic-start retries must back off.");
+Check(ServiceLaunch.RetryDelay(ServiceLaunch.RetryDelays.Count) == null && ServiceLaunch.RetryDelay(-1) == null, "Automatic-start retries must stop after the last delay.");
+Check(ServiceLaunch.RetryDelays.Aggregate(TimeSpan.Zero, (sum, d) => sum + d) == TimeSpan.FromMinutes(3), "All automatic-start retries together must span about three minutes.");
 Check(ServiceLaunch.Has(["--tray", "--START-SERVICE"], ServiceLaunch.StartServiceArgument) && !ServiceLaunch.Has(["--tray"], ServiceLaunch.StartServiceArgument), "Launch arguments must match exactly, ignoring case.");
 using var unavailable = JsonDocument.Parse("""{"idle":0,"busy":0,"error":0,"invalid":1}""");
 Check(!PoolStatus.Parse(unavailable.RootElement).HasUsableAccount, "Listening with an invalid account must not imply chat readiness.");
@@ -614,7 +617,9 @@ Check(ModelCosts.FromTheos("0", false) == ModelCost.Free && ModelCosts.FromTheos
 Check(ModelCosts.FromTheos("3", false) == ModelCost.Paid && ModelCosts.FromTheos("~2", false) == ModelCost.Paid, "Any other Theos price must be paid.");
 Check(ModelCosts.FromTheos(null, true) == ModelCost.Paid && ModelCosts.FromTheos("", true) == ModelCost.Paid, "Premier without a price must be paid.");
 Check(ModelCosts.FromTheos(null, false) == ModelCost.Unknown && ModelCosts.FromTheos("  ", false) == ModelCost.Unknown, "No price and no premier must stay unknown, not free.");
-Check(ModelCosts.FromBuddyTier("Pro Only") == ModelCost.Paid && ModelCosts.FromBuddyTier("Higher tier") == ModelCost.Paid, "A Buddy plan badge must mark the model as paid.");
+Check(new[] { "Pro Only", "PRO", "Pro 专享", "会员专享", "仅限订阅用户", "付费模型" }.All(t => ModelCosts.FromBuddyTier(t) == ModelCost.Paid), "A Buddy badge that reads as a plan restriction must mark the model as paid.");
+Check(new[] { "Higher tier", "New", "限时免费", "Pro 限时免费", "Product", "Promo" }.All(t => ModelCosts.FromBuddyTier(t) == ModelCost.Unknown),
+    "An unrecognised badge, a free-trial badge or a word merely containing \"pro\" must keep the model unknown rather than paid.");
 Check(ModelCosts.FromBuddyTier("订阅优先") == ModelCost.Unknown && ModelCosts.FromBuddyTier("Subscriber Priority") == ModelCost.Unknown, "A queue-priority badge must not mark the model as paid.");
 Check(ModelCosts.FromBuddyTier(null) == ModelCost.Unknown && ModelCosts.FromBuddyTier(" ") == ModelCost.Unknown, "An unbadged Buddy model must stay unknown, since it may still spend credits.");
 using (var listed = JsonDocument.Parse("""{"data":[{"id":"a","free":true},{"id":"b","free":false},{"id":"c","free":null},{"id":"d"},{"id":"e","free":"yes"},{"id":"a","free":false},{"id":""},{"name":"no id"}]}"""))
@@ -661,6 +666,16 @@ Check(elsewhere is { State: StartupState.OtherLocation, OtherExecutable: @"D:\Ol
     "An entry for a moved or other copy must read as pointing elsewhere and say when that file is gone.");
 Check(StartupEntry.Evaluate("garbage", null, startupExe).OtherExecutable == "garbage", "An unreadable value under our name must be shown as is, not as on.");
 Check(new[] { StartupState.Off, StartupState.On, StartupState.DisabledBySystem }.All(s => StartupEntry.Describe(new StartupStatus(s)).Length > 0), "Every startup state must have a description.");
+int probes = 0;
+var unc = StartupEntry.Evaluate(@"""\\nas\apps\EveProxy.exe"" --tray", null, startupExe, _ => { probes++; return false; });
+Check(unc is { State: StartupState.OtherLocation, OtherExists: null } && probes == 0 && StartupEntry.Describe(unc).Contains("网络位置", StringComparison.Ordinal),
+    "An entry on a UNC path must not be probed (an offline share would block the UI) and must say its existence is unchecked.");
+Check(StartupEntry.Evaluate(@"""D:\Old\EveProxy.exe""", null, startupExe, _ => null).OtherExists == null, "A caller that declines to probe (a mapped network drive) must leave existence unknown.");
+string deep = @"C:\" + string.Join(@"\", Enumerable.Repeat("目录", 80)) + @"\EveProxy.exe";
+string fits = @"C:\" + new string('a', 251 - @"C:\".Length - @"\EveProxy.exe".Length) + @"\EveProxy.exe";
+Check(fits.Length == 251 && StartupEntry.FitsRunKey(fits) && StartupEntry.Command(fits).Length == StartupEntry.MaxCommandLength, "A command of exactly 260 characters must be written.");
+Check(!StartupEntry.FitsRunKey(fits.Insert(3, "b")) && !StartupEntry.FitsRunKey(deep), "A command over 260 characters must not fit the Run key.");
+Invalid(() => StartupEntry.Command(deep), "A Run command over 260 characters must be refused rather than stored and silently skipped by Windows.");
 Console.WriteLine($"PASS: {assertions} core checks");
 
 

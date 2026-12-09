@@ -129,6 +129,20 @@ Check(Refusal(() => BuddyProtocol.Chat(Element(Vision(new JsonObject { ["type"] 
 string padded = Png(12); int data = padded.IndexOf(',') + 1;
 Bad(() => BuddyProtocol.Chat(Element(Vision(ImagePart(padded[..(data + 20)] + "=" + padded[(data + 21)..]))), [visionModel]), "Padding inside the data, past the decoded file signature, must still fail.");
 
+// A network or local proxy that is not up yet fails startup in a way automatic starts retry; a refusal does not.
+foreach (var (respond, transient, what) in new (Func<HttpRequestMessage, HttpResponseMessage>, bool, string)[]
+{
+    (_ => throw new HttpRequestException("fixture: connection refused"), true, "an unreachable upstream"),
+    (_ => new HttpResponseMessage(HttpStatusCode.Unauthorized) { Content = new StringContent("""{"code":401,"msg":"fixture"}""", Encoding.UTF8, "application/json") }, false, "a refused authorization")
+})
+{
+    Exception? failure = null;
+    await using (var failing = new BuddyGateway(Fixture(), handler: new RespondingHandler(respond)))
+        try { await failing.StartAsync(); } catch (Exception ex) { failure = ex; }
+    Check(failure != null && GatewayHttp.IsTransientStartFailure(failure) == transient,
+        $"Startup against {what} must {(transient ? "" : "not ")}be retried by automatic starts: {failure?.GetType().Name} {failure?.Message}");
+}
+
 foreach (string provider in new[] { Providers.CodeBuddy, Providers.WorkBuddy })
 {
     var settings = Fixture(provider); var handler = new FakeBuddy(provider); var logs = new List<string>();
@@ -398,4 +412,9 @@ sealed class FakeBuddy(string provider) : HttpMessageHandler
 sealed class Fragmented(byte[] bytes) : MemoryStream(bytes)
 {
     public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) => base.ReadAsync(buffer[..Math.Min(buffer.Length, 3)], cancellationToken);
+}
+
+sealed class RespondingHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) => Task.FromResult(respond(request));
 }

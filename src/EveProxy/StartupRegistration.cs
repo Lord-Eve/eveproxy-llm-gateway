@@ -26,7 +26,21 @@ internal sealed class StartupRegistration
         // A value of another type under our name was not written by this program; show it as pointing elsewhere.
         string? command = value == null ? null : value as string ?? value.ToString() ?? "";
         using var approved = root.OpenSubKey(approvedKey);
-        return StartupEntry.Evaluate(command, approved?.GetValue(valueName) as byte[], executable, File.Exists);
+        return StartupEntry.Evaluate(command, approved?.GetValue(valueName) as byte[], executable, LocalFileExists);
+    }
+
+    // Read runs on the UI thread at every activation. Probing an offline share or a disconnected mapped
+    // drive waits for the SMB timeout, so network locations are reported as unchecked instead.
+    // GetDriveType answers from the local drive table without contacting the server.
+    private static bool? LocalFileExists(string path)
+    {
+        if (StartupEntry.IsNetworkPath(path)) return null;
+        if (path.Length >= 3 && char.IsAsciiLetter(path[0]) && path[1] == ':')
+        {
+            try { if (new DriveInfo(path[..1]).DriveType == DriveType.Network) return null; }
+            catch (ArgumentException) { return null; }
+        }
+        return File.Exists(path);
     }
 
     public void Enable(string executable)

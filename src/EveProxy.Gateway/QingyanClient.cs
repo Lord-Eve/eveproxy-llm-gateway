@@ -8,7 +8,9 @@ using EveProxy.Core;
 
 namespace EveProxy.Gateway;
 
-public sealed class UpstreamException(int status, string message, bool exitBlocked = false) : Exception(message)
+// Inner keeps the transport failure behind a "connection failed" answer, so a caller can tell a
+// network that is not up yet from an upstream that answered with an error.
+public sealed class UpstreamException(int status, string message, bool exitBlocked = false, Exception? inner = null) : Exception(message, inner)
 {
     public int Status { get; } = status;
     // The upstream refused the exit network (IP judged as VPN or region), not the account.

@@ -46,7 +46,7 @@ public sealed class BuddyClient(HttpClient http, Account account, Action<string,
             using var request = create();
             HttpResponseMessage response;
             try { response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation); }
-            catch (HttpRequestException) { throw new UpstreamException(502, product.Name + "上游连接失败，请检查网络。"); }
+            catch (HttpRequestException ex) { throw new UpstreamException(502, product.Name + "上游连接失败，请检查网络。", inner: ex); }
             // A rejected authorization header precedes any response stream. Never replay
             // a chat after a transport failure, 403, 429, or after receiving SSE data.
             if (response.StatusCode == HttpStatusCode.Unauthorized && attempt == 0) { response.Dispose(); continue; }
@@ -80,7 +80,7 @@ public sealed class BuddyClient(HttpClient http, Account account, Action<string,
                     }
             }
             catch (UpstreamException ex) when (ex.Status is not (401 or 503)) { failure = ex; }
-            catch (HttpRequestException) { failure = new UpstreamException(502, product.Name + "模型目录连接失败，请检查网络。"); }
+            catch (HttpRequestException ex) { failure = new UpstreamException(502, product.Name + "模型目录连接失败，请检查网络。", inner: ex); }
         }
         if (models.Count == 0) throw failure ?? new UpstreamException(502, product.Name + "没有返回可识别的对话模型，请确认账号权限后重试。");
         return models.Values.ToArray();

@@ -31,6 +31,21 @@ public static class GatewayHttp
         if (maxResponseBufferBytes is long maxBytes) client.MaxResponseContentBufferSize = maxBytes;
         return client;
     }
+
+    // Automatic starts retry only what a network or local proxy coming up later can cure: a connection
+    // that could not be made, or an exit network the upstream refused (DeepAI Code not_available while
+    // the proxy is not up yet). Authorization, protocol, port and validation errors would fail the same
+    // way again, and the DeepSeek engine exiting is left alone because repeated logins can trip account checks.
+    // An HttpRequestException carrying a 4xx status (EnsureSuccessStatusCode) is an answer, not a transport failure.
+    public static bool IsTransientStartFailure(Exception error) => error switch
+    {
+        UpstreamException { ExitBlocked: true } => true,
+        UpstreamException upstream => upstream.InnerException is HttpRequestException transport && IsTransport(transport),
+        HttpRequestException transport => IsTransport(transport),
+        _ => false
+    };
+
+    private static bool IsTransport(HttpRequestException error) => error.StatusCode is null || (int)error.StatusCode >= 500;
 }
 
 internal static class GatewayHost

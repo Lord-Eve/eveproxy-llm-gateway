@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace EveProxy.Core;
 
@@ -30,15 +31,18 @@ public static class ModelCosts
         return premier ? ModelCost.Paid : ModelCost.Unknown;
     }
 
-    // Buddy catalogs carry no price. A plan badge such as "Pro Only" marks a model that free
-    // accounts cannot call (upstream code 11158); CodeBuddy's "订阅优先" only moves subscribers
-    // ahead in the queue. An unbadged model may still spend credits, so it stays Unknown.
+    // Buddy catalogs carry no price. Only a badge that reads as a plan restriction ("Pro Only", "Pro",
+    // "会员专享", "仅限…", "付费") marks a model free accounts cannot call (upstream code 11158).
+    // CodeBuddy's "订阅优先" only moves subscribers ahead in the queue, and a badge not recognised
+    // here ("New", "限时免费") says nothing about cost, so those and unbadged models stay Unknown.
     public static ModelCost FromBuddyTier(string? tier)
     {
         string label = (tier ?? "").Trim();
-        if (label.Length == 0 || label.Contains("优先", StringComparison.Ordinal) || label.Contains("priority", StringComparison.OrdinalIgnoreCase)) return ModelCost.Unknown;
-        return ModelCost.Paid;
+        if (label.Length == 0 || label.Contains("优先", StringComparison.Ordinal) || label.Contains("免费", StringComparison.Ordinal)) return ModelCost.Unknown;
+        return BuddyPlanBadge.IsMatch(label) ? ModelCost.Paid : ModelCost.Unknown;
     }
+
+    private static readonly Regex BuddyPlanBadge = new(@"\b(only|pro)\b|专享|仅限|付费|会员", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     public static string Label(ModelCost cost) => cost switch { ModelCost.Free => "免费", ModelCost.Paid => "付费", _ => "未标明" };
 

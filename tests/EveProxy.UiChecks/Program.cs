@@ -532,6 +532,46 @@ internal static class Program
         Check(System.Windows.Automation.AutomationProperties.GetName(autoStart) == "开机自动启动" && !autoStart.IsEnabled && autoStart.IsChecked != true
             && ((TextBlock)window.FindName("AutoStartStatus")).Text.Contains("EveProxy.exe", StringComparison.Ordinal),
             "A process other than the installed EveProxy.exe must not offer logon start, so checks never touch the real startup list.");
+        // Drive the switch against a throwaway HKCU key the way a screen reader or automation tool does:
+        // UI Automation's Toggle changes IsChecked without raising Click, and must still write the entry.
+        string startupScratch = @"Software\EveProxy-uichecks-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            var registrationType = typeof(MainWindow).Assembly.GetType("EveProxy.StartupRegistration", true)!;
+            var registration = Activator.CreateInstance(registrationType, BindingFlags.Instance | BindingFlags.NonPublic, null,
+                new object[] { Microsoft.Win32.Registry.CurrentUser, startupScratch + @"\Run", startupScratch + @"\Approved", StartupEntry.ValueName }, null)!;
+            string fakeExe = Path.Combine(Path.GetTempPath(), "EveProxy-uichecks", "EveProxy.exe");
+            typeof(MainWindow).GetField("startupRegistration", flags)!.SetValue(window, registration);
+            typeof(MainWindow).GetField("startupExecutable", flags)!.SetValue(window, new Func<string?>(() => fakeExe));
+            typeof(MainWindow).GetMethod("RefreshStartupState", flags)!.Invoke(window, null);
+            var startupStatus = (TextBlock)window.FindName("AutoStartStatus");
+            Check(autoStart.IsEnabled && autoStart.IsChecked == false && Microsoft.Win32.Registry.CurrentUser.OpenSubKey(startupScratch) == null,
+                "With no entry, the switch must be available and off, and reading it must create nothing.");
+            var toggle = (System.Windows.Automation.Provider.IToggleProvider)new System.Windows.Automation.Peers.CheckBoxAutomationPeer(autoStart)
+                .GetPattern(System.Windows.Automation.Peers.PatternInterface.Toggle)!;
+            toggle.Toggle();
+            using (var run = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(startupScratch + @"\Run"))
+                Check(run?.GetValue(StartupEntry.ValueName) as string == StartupEntry.Command(fakeExe) && autoStart.IsChecked == true && startupStatus.Text.StartsWith("已开启", StringComparison.Ordinal),
+                    "Turning the switch on through UI Automation must write the entry and describe it as on.");
+            toggle.Toggle();
+            using (var run = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(startupScratch + @"\Run"))
+                Check(run?.GetValue(StartupEntry.ValueName) == null && autoStart.IsChecked == false, "Turning the switch off through UI Automation must remove the entry.");
+            using (var run = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(startupScratch + @"\Run")) run.SetValue(StartupEntry.ValueName, StartupEntry.Command(fakeExe));
+            using (var approved = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(startupScratch + @"\Approved")) approved.SetValue(StartupEntry.ValueName, new byte[] { 3, 0, 0, 0 }, Microsoft.Win32.RegistryValueKind.Binary);
+            typeof(MainWindow).GetMethod("RefreshStartupState", flags)!.Invoke(window, null);
+            using (var approved = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(startupScratch + @"\Approved"))
+                Check(autoStart.IsChecked == false && startupStatus.Text.Contains("禁用", StringComparison.Ordinal) && approved?.GetValue(StartupEntry.ValueName) is byte[],
+                    "An entry disabled outside the program must show as off with the reason, and showing it must not re-enable it.");
+            autoStart.IsChecked = true;
+            using (var approved = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(startupScratch + @"\Approved"))
+                Check(approved?.GetValue(StartupEntry.ValueName) == null && autoStart.IsChecked == true, "Turning the switch on again must clear the disable and read as on.");
+        }
+        finally
+        {
+            typeof(MainWindow).GetField("startupExecutable", flags)!.SetValue(window, new Func<string?>(() => null));
+            typeof(MainWindow).GetMethod("RefreshStartupState", flags)!.Invoke(window, null);
+            Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(startupScratch, false);
+        }
         hidePaid.IsChecked = true;
         Check(catalogBox.Items.Cast<string>().SequenceEqual(new[] { "glm-5.3-flash", "plain" }) && catalogBox.Text == "glm-5.3-flash",
             "Hiding paid models must drop only models marked paid, keep unstated ones listed and keep the typed model.");
@@ -744,12 +784,13 @@ internal static class Program
             {
                 // No enabled account: validation fails before any network or process work. A dialog here would hang the check.
                 typeof(MainWindow).GetField("settings", flags)!.SetValue(window, new Settings { Provider = provider, ServiceDesired = true });
-                var failed = (Task)typeof(MainWindow).GetMethod("StartServiceAsync", flags)!.Invoke(window, new object[] { false })!;
+                var failed = (Task)typeof(MainWindow).GetMethod("StartServiceAsync", flags)!.Invoke(window, new object[] { false, 0 })!;
                 Check(failed.IsCompletedSuccessfully, "A failed automatic start must finish without waiting on a dialog.");
                 var current = (Settings)typeof(MainWindow).GetField("settings", flags)!.GetValue(window)!;
                 Check(current.ServiceDesired == true && ((TextBlock)window.FindName("ServiceStatus")).Text == "自动启动失败" && ((TextBlock)window.FindName("ServiceDetail")).Text.Contains(current.ProviderName), $"{provider}: a failed automatic start must show the error and keep the remembered state.");
                 Check(((Button)window.FindName("StartButton")).IsEnabled, $"{provider}: a failed automatic start must leave manual start available.");
                 Check(ServiceStateOf() == ServiceVisual.Error && VisualStateName() == "ServiceError", $"{provider}: a failed automatic start must switch the window to its error state.");
+                Check(typeof(MainWindow).GetField("startRetry", flags)!.GetValue(window) == null, $"{provider}: a settings error must not be retried, it would fail the same way again.");
             }
             // As in the running app, awaits resume on the UI thread.
             SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext());
@@ -775,10 +816,29 @@ internal static class Program
                 System.Windows.Threading.Dispatcher.PushFrame(frame);
                 Check(done(), $"Timed out waiting for {what}.");
             }
+            {
+                // A retry waiting after a failed automatic start (a network failure): the window says so, "重新启动"
+                // stays available, and the stop button reads "取消重试", cancels it and remembers the stop.
+                var stopButton = (Button)window.FindName("StopButton");
+                int stopsBefore = (int)typeof(MainWindow).GetField("stopRequests", flags)!.GetValue(window)!;
+                typeof(MainWindow).GetField("settings", flags)!.SetValue(window, new Settings { Provider = Providers.DeepAi, ServiceDesired = true });
+                typeof(MainWindow).GetField("startFailure", flags)!.SetValue(window, "fixture network failure");
+                var waiting = Run("RetryStartAsync", TimeSpan.FromSeconds(30), 1, stopsBefore);
+                typeof(MainWindow).GetField("retryNote", flags)!.SetValue(window, "30 秒后自动重试（第 1/5 次）。");
+                typeof(MainWindow).GetMethod("UpdateState", flags)!.Invoke(window, null);
+                Check(((TextBlock)window.FindName("ServiceStatus")).Text == "等待自动重试" && ((TextBlock)window.FindName("ServiceDetail")).Text.Contains("30 秒后自动重试") && ((TextBlock)window.FindName("ServiceDetail")).Text.Contains("立即重试"),
+                    "A pending retry must be shown with its delay and how to retry at once.");
+                Check(stopButton.Visibility == Visibility.Visible && stopButton.IsEnabled && ((TextBlock)window.FindName("StopCaption")).Text == "取消重试" && ((Button)window.FindName("StartButton")).IsEnabled,
+                    "A pending retry must be cancellable with the stop button while a manual start stays available.");
+                Pump(Run("StopServiceAsync"));
+                Pump(waiting);
+                Check(typeof(MainWindow).GetField("startRetry", flags)!.GetValue(window) == null && ((TextBlock)window.FindName("ServiceStatus")).Text == "已停止" && stopButton.Visibility == Visibility.Collapsed && SavedDesired() == false,
+                    "Cancelling a pending retry must stop for good: nothing starts later and the stop is remembered.");
+            }
             // An unexpired fixture Grok token starts the local gateway without contacting upstream.
             int freePort; { var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0); probe.Start(); freePort = ((System.Net.IPEndPoint)probe.LocalEndpoint).Port; probe.Stop(); }
             typeof(MainWindow).GetField("settings", flags)!.SetValue(window, new Settings { Provider = Providers.Grok, Port = freePort, Accounts = [new Account { Provider = Providers.Grok, Name = "Grok fixture", AccessToken = "fixture-access-only", RefreshToken = "fixture-refresh-only", TokenExpiresAt = DateTimeOffset.UtcNow.AddDays(1).ToUnixTimeSeconds() }] });
-            Pump(Run("StartServiceAsync", true));
+            Pump(Run("StartServiceAsync", true, 0));
             Check(SavedDesired() == true && !((Button)window.FindName("StartButton")).IsEnabled, "A successful manual start must be remembered even though settings are locked while running.");
             Check(ServiceStateOf() == ServiceVisual.Running && VisualStateName() == "ServiceRunning", "A ready service must switch the window to its running state.");
             var orb = (Button)window.FindName("CoreOrb");
@@ -873,10 +933,10 @@ internal static class Program
             PumpUntil(() => ServiceStateOf() == ServiceVisual.Running, "a click on the stopped orb to start the service");
             Check(SavedDesired() == true, "Starting from the orb must be remembered like any manual start.");
             Pump(Run("StopServiceAsync"));
-            Pump(Run("StartServiceAsync", false));
+            Pump(Run("StartServiceAsync", false, 0));
             Check(SavedDesired() == false && !((Button)window.FindName("StartButton")).IsEnabled, "An automatic or --start-service start must not change the remembered state.");
             Pump(Run("StopServiceAsync"));
-            Pump(Run("StartServiceAsync", true));
+            Pump(Run("StartServiceAsync", true, 0));
             typeof(MainWindow).GetField("initialized", flags)!.SetValue(window, true);
             Pump(Run("QuitAsync"));
             Check(SavedDesired() == true, "Quitting the program must not count as stopping the service.");
@@ -934,7 +994,7 @@ internal static class Program
         PumpFor(TimeSpan.FromSeconds(6));
         typeof(MainWindow).GetMethod("SelectPage", flags)!.Invoke(window, new object[] { 0 });
         Measure("shown, service stopped");
-        Pump((Task)typeof(MainWindow).GetMethod("StartServiceAsync", flags)!.Invoke(window, new object[] { false })!);
+        Pump((Task)typeof(MainWindow).GetMethod("StartServiceAsync", flags)!.Invoke(window, new object[] { false, 0 })!);
         PumpFor(TimeSpan.FromSeconds(3));
         Measure("shown, service running and idle");
         // The same with Windows animations off: the difference is what the motion itself costs.
@@ -1028,7 +1088,7 @@ internal static class Program
 
         demo.Provider = Providers.Grok;
         foreach (var method in new[] { "LoadSettings", "LoadAccounts", "ResetAccount" }) Call(method);
-        Pump((Task)typeof(MainWindow).GetMethod("StartServiceAsync", flags)!.Invoke(window, new object[] { false })!);
+        Pump((Task)typeof(MainWindow).GetMethod("StartServiceAsync", flags)!.Invoke(window, new object[] { false, 0 })!);
         Call("ShowCounts", 1284L, 1261L, 23L);
         Render("3-running.png");
         // Request dots only exist in motion; place three along the line, the last one failed, to show what they look like.

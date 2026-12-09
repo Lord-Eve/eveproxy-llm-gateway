@@ -112,6 +112,10 @@ try
         string exe = Path.Combine(root, "带 空格", "EveProxy.exe");
         Directory.CreateDirectory(Path.GetDirectoryName(exe)!); File.WriteAllBytes(exe, []);
         Check(startup.Read(exe).State == StartupState.Off, "A missing Run key must read as off.");
+        string tooLong = Path.Combine(root, new string('长', 260), "EveProxy.exe");
+        bool refused = false;
+        try { startup.Enable(tooLong); } catch (ArgumentException) { refused = true; }
+        Check(refused && Microsoft.Win32.Registry.CurrentUser.OpenSubKey(scratch + @"\Run") == null, "A command over 260 characters must be refused before anything is written.");
         startup.Disable();
         Check(startup.Read(exe).State == StartupState.Off, "Turning off an entry that does not exist must succeed.");
         startup.Enable(exe);

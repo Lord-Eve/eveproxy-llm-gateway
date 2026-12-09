@@ -413,8 +413,10 @@ public partial class MainWindow
             if (catalog.Length == 0) throw new InvalidOperationException("账号没有返回可用模型，未替换当前测试模型。");
             buddyModels[provider + ":" + account.Id] = catalog; ShowCatalogModels(catalog);
             var gated = models.Where(model => model.Cost == ModelCost.Paid).Select(model => $"{model.Id}（{model.Tier}）").Distinct(StringComparer.Ordinal).ToArray();
+            var badged = models.Where(model => model.Tier != null && model.Cost != ModelCost.Paid).Select(model => $"{model.Id}（{model.Tier}）").Distinct(StringComparer.Ordinal).ToArray();
             BuddyModelsStatus.Text = $"已读取 {catalog.Length} 个模型；选择后点击“保存模型”。目录不按账号套餐过滤，不代表每个模型都能调用。" + ModelCosts.Summary(catalog)
-                + (gated.Length == 0 ? "" : $"以下模型有套餐限制，免费账号调用会报 11158：{string.Join("、", gated)}。");
+                + (gated.Length == 0 ? "" : $"以下模型有套餐限制，免费账号调用会报 11158：{string.Join("、", gated)}。")
+                + (badged.Length == 0 ? "" : $"以下模型带有其他角标，未判定是否付费：{string.Join("、", badged)}。");
             Tell("账号模型目录已读取，未发送模型对话。");
         }
         catch (OperationCanceledException) { if (!quitting) BuddyModelsStatus.Text = "模型查询已取消或超时，原有目录和测试模型保留。"; }

@@ -101,10 +101,10 @@ public sealed class DeepAiOAuth(HttpClient http, DeepAiProduct? product = null, 
             {
                 response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation);
             }
-            catch (HttpRequestException)
+            catch (HttpRequestException ex)
             {
                 if (usingV2 && v2Attempts < 2) { await WaitBackoffAsync(v2Attempts++, cancellation); continue; }
-                throw new UpstreamException(502, "DeepAI Code 登录服务连接失败，请检查网络。");
+                throw new UpstreamException(502, "DeepAI Code 登录服务连接失败，请检查网络。", inner: ex);
             }
             using (response)
             {
