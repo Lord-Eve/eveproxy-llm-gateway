@@ -54,6 +54,19 @@ EveProxy（原 DeepSeek Desktop）是一个自包含的 Windows 11 桌面网关�
 
 Exa MCP 等外部工具统一由接入客户端自身托管和执行；EveProxy 只负责转发标准函数工具声明与 `tool_calls`，不读取客户端工具密钥。
 
+### 免费模型标注
+
+各网关 `GET /v1/models` 返回的每个模型都带 `free` 字段：`true` 表示调用不消耗付费额度，`false` 表示目录明确标价或有套餐限制，`null` 表示上游没有说明。只有上游给出明确依据时才标为免费，未标明的模型不会被当成免费：
+
+| 服务通道 | `free` 的依据 |
+| --- | --- |
+| `DeepAI Code` | 目录价格 `theosPerRequest` 为 0 时为 `true`；有价格或标记 `premier` 时为 `false`；两者都没有时为 `null` |
+| `CodeBuddy` / `WorkBuddy` | 目录不给价格。带“Pro Only”等套餐层级的为 `false`（免费账号调用会报 11158）；国内版“订阅优先”只影响排队，与无标注的模型一样为 `null` |
+| `Grok OAuth` | 预设目录，能否调用取决于 xAI 订阅，均为 `null` |
+| `智谱清言` / `DeepSeek` | 网页版本身免费，按 `true` 计；DeepSeek 引擎的模型列表不带该字段，由程序内探测按免费汇总 |
+
+`接入与测试`页的`探测 /v1/models（不发对话）`会汇总免费、付费与未标明的数量并列出免费模型；`模型与通道参数`中可打开`隐藏付费模型`，下拉列表只隐藏明确付费的模型，未标明的仍会列出。以上判断都来自模型目录，不发送对话、不消耗额度；免费模型实际能否调用（例如 DeepAI Code 的出口网络限制、账号状态）仍以真实请求为准。
+
 ## 快速上手
 
 1. 前往 [Releases](https://github.com/Lord-Eve/eveproxy-llm-gateway/releases) 下载最新的 `EveProxy-{版本}-win-x64.zip`，完整解压到当前用户可写的固定目录，运行 `EveProxy.exe`（不要单独移走主程序，同级 `engine/` 与 `runtime/` 目录需保留在原位）。

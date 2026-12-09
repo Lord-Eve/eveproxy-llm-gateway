@@ -265,7 +265,7 @@ foreach (var effortCase in effortCases)
     using var response = await Send(api, DefaultRequest());
     Check(response.IsSuccessStatusCode && handler.LastRequest!["reasoning_effort"]?.ToString() == effortCase.Expected, "Incomplete or inconsistent remote reasoning metadata must still allow a default mock-stream model call.");
 }
-var visionSettings = Fixture(Providers.WorkBuddy); var visionHandler = new FakeBuddy(Providers.WorkBuddy) { Mode = "text", CatalogImages = true };
+var visionSettings = Fixture(Providers.WorkBuddy); var visionHandler = new FakeBuddy(Providers.WorkBuddy) { Mode = "text", CatalogImages = true, CatalogTier = "Pro Only" };
 await using (var gateway = new BuddyGateway(visionSettings, handler: visionHandler))
 {
     await gateway.StartAsync(); using var api = Api(visionSettings);
@@ -273,6 +273,8 @@ await using (var gateway = new BuddyGateway(visionSettings, handler: visionHandl
     {
         var json = JsonNode.Parse(await response.Content.ReadAsStringAsync())!;
         Check(json["data"]![0]!["supports_images"]?.GetValue<bool>() == true, "Image support declared only by /v3/config must survive the catalog merge and be listed.");
+        Check(json["data"]![0]!["tier"]?.ToString() == "Pro Only" && json["data"]![0]!.AsObject().TryGetPropertyValue("free", out var gatedFree) && gatedFree?.GetValue<bool>() == false,
+            "A model behind a plan badge must be listed as not free.");
     }
     string large = Png(1536 * 1024);
     using (var response = await Send(api, Vision(TextPart("描述图片"), ImagePart(large))))
@@ -288,10 +290,16 @@ await using (var gateway = new BuddyGateway(visionSettings, handler: visionHandl
     using (var response = await Send(api, responsesBody, "responses"))
         Check(response.IsSuccessStatusCode && visionHandler.LastRequest?["messages"]?[1]?["content"]?[1]?["image_url"]?["url"]?.ToString() == webp, "The local Responses endpoint must forward input_image as a Chat image_url part.");
 }
-var blindSettings = Fixture(); var blindHandler = new FakeBuddy(Providers.CodeBuddy) { Mode = "text", CatalogImages = false };
+var blindSettings = Fixture(); var blindHandler = new FakeBuddy(Providers.CodeBuddy) { Mode = "text", CatalogImages = false, CatalogTier = "订阅优先" };
 await using (var gateway = new BuddyGateway(blindSettings, handler: blindHandler))
 {
     await gateway.StartAsync(); using var api = Api(blindSettings);
+    using (var models = await api.GetAsync("models"))
+    {
+        var listed = JsonNode.Parse(await models.Content.ReadAsStringAsync())!["data"]![0]!.AsObject();
+        Check(listed["tier"]?.ToString() == "订阅优先" && listed.TryGetPropertyValue("free", out var queueFree) && queueFree == null,
+            "A queue-priority badge must keep the model's cost unknown (null), neither free nor paid.");
+    }
     using var response = await Send(api, Vision(ImagePart(Png())));
     Check((int)response.StatusCode == 400 && blindHandler.Requests == 0 && JsonNode.Parse(await response.Content.ReadAsStringAsync())?["error"]?["message"]?.ToString().Contains("不支持图片") == true,"Images for a model declared without image support must fail locally without an upstream call.");
 }
@@ -323,6 +331,7 @@ sealed class FakeBuddy(string provider) : HttpMessageHandler
     public string[]? CatalogEfforts = ["low", "medium", "high", "xhigh", "max"];
     public string? CatalogDefaultEffort = "high";
     public bool? CatalogImages;
+    public string? CatalogTier;
     public int Requests, Refreshes, Catalogs;
     public JsonObject? LastRequest;
     public string? LastBody;
@@ -340,6 +349,7 @@ sealed class FakeBuddy(string provider) : HttpMessageHandler
             var catalogBody = JsonSerializer.SerializeToNode(new { code = 0, data = new { models = new object[] { new { id = "deepseek-v4.1-flash", name = "DeepSeek V4.1 Flash", maxInputTokens = 1000000, maxOutputTokens = 128000, reasoning = new { supportedEfforts = CatalogEfforts, defaultEffort = CatalogDefaultEffort } }, new { id = "completion-fixture", maxOutputTokens = 128 } }, agents = new[] { new { name = "craft", models = new[] { "deepseek-v4.1-flash" } } } } })!;
             // Only the second catalog states image support, so the merge must adopt it.
             if (path == "/v3/config" && CatalogImages is bool images) catalogBody["data"]!["models"]![0]!["supportsImages"] = images;
+            if (path == "/v3/config" && CatalogTier != null) catalogBody["data"]!["modelTiers"] = JsonSerializer.SerializeToNode(new[] { new { enabled = true, priority = 1, modelIds = new[] { "deepseek-v4.1-flash" }, badge = new { label = CatalogTier } } });
             return Json(catalogBody);
         }
         if (path == "/v2/plugin/auth/token/refresh") { Refreshes++; return Json(new { code = 0, data = new { accessToken = "fixture-buddy-access-rotated", refreshToken = "fixture-buddy-refresh-rotated", expiresIn = 3600, refreshExpiresIn = 86400, domain = expected } }); }

@@ -27,6 +27,7 @@ DeepSeek 通道由桌面端通过 Windows Job Object 托管固定版本的 Rust 
 模型与路由边界：
 
 - 默认模型填写 `deepseek-default`（对应网页端当前默认模式），`deepseek-chat` 为同一模式的兼容别名；程序未虚构 V3、V4、Expert 或 Reasoner 等独立模型名。
+- 引擎的 `/v1/models` 不带 `free` 字段；程序内`探测 /v1/models`按网页版免费汇总这些模型。
 - 思考行为由协议引擎按默认策略处理，客户端可通过传入 `reasoning_effort: "none"` 请求关闭思考；联网搜索默认关闭，可在`设置与更新`中调整默认开关。
 - 除 `GET /v1/models` 与 `POST /v1/chat/completions` 外，DeepSeek 引擎还提供 `/v1/responses` 与 Anthropic 兼容接口；其中的工具调用同样基于提示词与输出解析适配，不等同于官方付费 API 的原生函数调用。
 

@@ -43,7 +43,7 @@ public sealed class GrokGateway : ILocalGateway
         try
         {
             if (!await GatewayHost.CheckLocalAccessAsync(context, settings.ApiKey, ready, "Grok 服务尚未就绪。", "grok_error", cancellation.Token)) return;
-            if (context.Request.Method == "GET" && context.Request.Path == "/v1/models") { await context.Response.WriteAsJsonAsync(new { @object = "list", data = GrokProtocol.Models.Select(id => new { id, @object = "model", owned_by = "xai-cli-preset" }).ToArray() }, cancellation.Token); return; }
+            if (context.Request.Method == "GET" && context.Request.Path == "/v1/models") { await context.Response.WriteAsJsonAsync(new { @object = "list", data = GrokProtocol.Models.Select(id => new { id, @object = "model", owned_by = "xai-cli-preset", free = ModelCosts.ForChannel(Providers.Grok).ToFlag() }).ToArray() }, cancellation.Token); return; }
             bool native = context.Request.Path == "/v1/responses";
             if (context.Request.Method != "POST" || !native && context.Request.Path != "/v1/chat/completions") { await ErrorAsync(context, 404, "不支持的接口。", cancellation.Token); return; }
             using var document = await JsonDocument.ParseAsync(context.Request.Body, cancellationToken: cancellation.Token);

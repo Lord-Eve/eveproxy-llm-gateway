@@ -46,7 +46,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private CancellationTokenSource? buddyOperationCancellation;
     private CancellationTokenSource? deepAiOperationCancellation;
     private DeepAiLoginInput? deepAiLoginInput;
-    private readonly Dictionary<string, string[]> buddyModels = new();
+    // Catalog cache per channel and account: every model with its cost, before the paid filter.
+    private readonly Dictionary<string, ModelEntry[]> buddyModels = new();
+    private ModelEntry[]? shownCatalog;
     private readonly Dictionary<Button, (object OriginalContent, int Sequence)> pendingCopyRestores = new();
     private bool copying;
 
@@ -235,7 +237,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             RefreshProviderChannelItems();
             GrokModelBox.ItemsSource = GrokProtocol.Models;
             GrokModelBox.SelectedItem = settings.GrokModel;
-            BuddyModelBox.ItemsSource = buddyModels.TryGetValue(BuddyModelCacheKey(), out var models) ? models : new[] { settings.Model };
+            ShowCatalogModels(buddyModels.TryGetValue(BuddyModelCacheKey(), out var models) ? models : null);
             BuddyModelBox.Text = settings.Model;
             QingyanThinkingBox.IsChecked = settings.QingyanThinking;
             QingyanReuseBox.IsChecked = settings.QingyanReuseConversation;

@@ -632,6 +632,13 @@
                                   <ComboBox x:Name="BuddyModelBox" AutomationProperties.Name="默认测试模型" IsEditable="True" MaxDropDownHeight="260" />
                                 </DockPanel>
                                 <TextBlock x:Name="BuddyModelsStatus" Text="登录后可获取当前地区的模型目录；此操作不发送对话。" Style="{StaticResource EpTextNote}" TextWrapping="Wrap" Margin="0,8,0,0" />
+                                <DockPanel Margin="0,10,0,0">
+                                  <CheckBox x:Name="HidePaidModelsBox" AutomationProperties.Name="隐藏付费模型" Style="{StaticResource EpSwitch}" DockPanel.Dock="Right" Checked="HidePaidModels_Changed" Unchecked="HidePaidModels_Changed" />
+                                  <StackPanel Margin="0,0,12,0">
+                                    <TextBlock Text="隐藏付费模型" Style="{StaticResource EpTextBody}" />
+                                    <TextBlock Text="下拉列表只隐藏目录明确标价或有套餐限制的模型；目录未标明的仍会列出" Style="{StaticResource EpTextNote}" Margin="0,2,0,0" TextWrapping="Wrap" />
+                                  </StackPanel>
+                                </DockPanel>
                               </StackPanel>
                             </Border>
 

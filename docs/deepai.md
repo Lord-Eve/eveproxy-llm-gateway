@@ -15,7 +15,7 @@
 
 本地服务仅监听 `127.0.0.1`，继续使用本程序独立生成的本地 API Key；上游 `Api-Key` 不会透传给调用本地 API 的客户端。
 
-- `GET /v1/models`：返回上游 `/deepai_code/models` 下发的动态模型目录，并标注免费（`0` Theos）与付费（`N Theos/次`；目录只给 `premier` 不给价格时显示“付费”）、接口类型（`chat` 或 `responses`）以及 `supports_images`（目录 `input` 含 `image` 为 `true`，只含文本为 `false`，未给出为 `null`）。启动时仅读取模型目录，不发送对话，也不调用 `/theos`。
+- `GET /v1/models`：返回上游 `/deepai_code/models` 下发的动态模型目录，并标注免费（`0` Theos）与付费（`N Theos/次`；目录只给 `premier` 不给价格时显示“付费”）、接口类型（`chat` 或 `responses`）`supports_images`（目录 `input` 含 `image` 为 `true`，只含文本为 `false`，未给出为 `null`）以及 `free`（价格为 `0` 时为 `true`，有价格或 `premier` 时为 `false`，两者都没有时为 `null`）。启动时仅读取模型目录，不发送对话，也不调用 `/theos`。
 - `POST /v1/chat/completions`：文本流式与非流式、思考内容（自动归一化上游 `reasoning` / `reasoning_content`）、函数工具声明与结果回传，以及 `user` 消息中的图片（见下文）。仅支持 `/v1/responses` 的模型（如 `gpt-6.2-astra`）在此接口会明确返回 400 提示。
 - `POST /v1/responses`：常规对话模型自动桥接至 `/deepai_code/chat/completions` 并输出标准 Responses 事件；标记为 `api=openai-responses` 的模型直接转发至上游 `/deepai_code/responses`（流式模式下先完成工具调用与参数校验再下发事件）。客户端需使用 `store: false` 并回传完整 `input`，不支持 `previous_response_id`；缺少 `encrypted_content` 的历史 `reasoning` 项会在发往无存储上游前自动剔除。
 - MCP / Exa 等外部工具继续由原客户端执行；本程序仅转发函数工具调用。音频、文件与结构化输出约束会明确拒绝。

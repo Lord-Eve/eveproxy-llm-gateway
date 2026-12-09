@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -73,7 +74,7 @@ public partial class MainWindow
 
     private async void Probe_Click(object sender, RoutedEventArgs e)
     {
-        try { var models = await engine.ModelsAsync(); Tell("本地接口正常，可用模型：" + string.Join("、", models) + "。此检查未发送对话消息。"); }
+        try { var models = await engine.ModelsAsync(); Tell("本地接口正常，可用模型：" + string.Join("、", models.Select(m => m.Id)) + "。" + ModelCosts.Summary(models) + "此检查未发送对话消息。"); }
         catch (Exception ex) { Error(ex); }
     }
 

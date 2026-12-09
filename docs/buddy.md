@@ -22,7 +22,7 @@
 
 本地服务仅监听 `127.0.0.1`，沿用本程序独立生成的 API Key。上游账号凭据不会交给调用本地 API 的客户端。
 
-- `GET /v1/models`：返回当前区域的模型目录。
+- `GET /v1/models`：返回当前区域的模型目录。目录不给价格，`free` 字段只能区分两种情况：带“Pro Only”等套餐层级的模型为 `false`，其余（含国内版“订阅优先”）为 `null`，是否扣积分以账号用量为准。
 - `POST /v1/chat/completions`：文本流式与非流式、思考内容、函数工具声明及结果回传，`user` 消息可带图片（`image_url`）。
 - `POST /v1/responses`：文本、图片（`input_image`）、思考摘要与函数工具兼容转换；客户端需回传完整 `input`，使用 `store: false`，不支持 `previous_response_id`。历史中其他供应商的加密思考无法解密，会丢弃密文、只保留可读摘要；`include` 可携带 `reasoning.encrypted_content`，但不会返回加密思考。
 - MCP / Exa 等工具仍由原客户端执行；本程序只转发函数工具调用，不执行工具或读取工具凭据。

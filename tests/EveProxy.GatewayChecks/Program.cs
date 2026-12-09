@@ -36,7 +36,10 @@ using (var request = new HttpRequestMessage(HttpMethod.Get, "models"))
 }
 using (var response = await http.GetAsync("models"))
 {
-    Check(response.IsSuccessStatusCode && (await response.Content.ReadAsStringAsync()).Contains("qingyan-default"), "Model discovery must use the selected web platform alias.");
+    string listed = await response.Content.ReadAsStringAsync();
+    Check(response.IsSuccessStatusCode && listed.Contains("qingyan-default"), "Model discovery must use the selected web platform alias.");
+    using var models = JsonDocument.Parse(listed);
+    Check(models.RootElement.GetProperty("data")[0].GetProperty("free").ValueKind == JsonValueKind.True, "The free Qingyan web mode must be listed as free.");
 }
 using (var response = await http.GetAsync("../admin/api/status")) Check(response.StatusCode == HttpStatusCode.NotFound, "Public API keys must not expose administrative routes.");
 async Task<HttpResponseMessage> Chat(string json) => await http.PostAsync("chat/completions", new StringContent(json, Encoding.UTF8, "application/json"));

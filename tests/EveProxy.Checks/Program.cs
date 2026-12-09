@@ -605,6 +605,40 @@ Check(CountBars.Of(5, 9, -1) == (1, 1, 0.02), "Out-of-range counts must stay wit
     Check(error == null && found?.Split == true && hopRetry.FirstHopHits["EveProxy-1.4.0-win-x64-app.zip"] == 1 && hopRetry.StorageHits["EveProxy-1.4.0-win-x64-app.zip"] == 2,
           "A failure at the download host must retry that hop only, without asking github.com again.");
 }
+
+// Free-model labelling: a model is free only on positive evidence, never because a catalog is silent.
+Check(ModelCosts.ForChannel(Providers.DeepSeek) == ModelCost.Free && ModelCosts.ForChannel(Providers.Qingyan) == ModelCost.Free, "The free web channels must count their models as free.");
+Check(new[] { Providers.Grok, Providers.CodeBuddy, Providers.WorkBuddy, Providers.DeepAi, "unknown" }.All(p => ModelCosts.ForChannel(p) == ModelCost.Unknown), "Channels that price per model or by subscription must not default to free.");
+Check(ModelCost.Free.ToFlag() == true && ModelCost.Paid.ToFlag() == false && ModelCost.Unknown.ToFlag() == null, "The free flag must keep all three states.");
+Check(ModelCosts.FromTheos("0", false) == ModelCost.Free && ModelCosts.FromTheos(" 0.0 ", true) == ModelCost.Free, "A zero Theos price must be free, even with a premier flag.");
+Check(ModelCosts.FromTheos("3", false) == ModelCost.Paid && ModelCosts.FromTheos("~2", false) == ModelCost.Paid, "Any other Theos price must be paid.");
+Check(ModelCosts.FromTheos(null, true) == ModelCost.Paid && ModelCosts.FromTheos("", true) == ModelCost.Paid, "Premier without a price must be paid.");
+Check(ModelCosts.FromTheos(null, false) == ModelCost.Unknown && ModelCosts.FromTheos("  ", false) == ModelCost.Unknown, "No price and no premier must stay unknown, not free.");
+Check(ModelCosts.FromBuddyTier("Pro Only") == ModelCost.Paid && ModelCosts.FromBuddyTier("Higher tier") == ModelCost.Paid, "A Buddy plan badge must mark the model as paid.");
+Check(ModelCosts.FromBuddyTier("订阅优先") == ModelCost.Unknown && ModelCosts.FromBuddyTier("Subscriber Priority") == ModelCost.Unknown, "A queue-priority badge must not mark the model as paid.");
+Check(ModelCosts.FromBuddyTier(null) == ModelCost.Unknown && ModelCosts.FromBuddyTier(" ") == ModelCost.Unknown, "An unbadged Buddy model must stay unknown, since it may still spend credits.");
+using (var listed = JsonDocument.Parse("""{"data":[{"id":"a","free":true},{"id":"b","free":false},{"id":"c","free":null},{"id":"d"},{"id":"e","free":"yes"},{"id":"a","free":false},{"id":""},{"name":"no id"}]}"""))
+{
+    var entries = ModelCosts.ParseList(listed.RootElement, Providers.DeepSeek);
+    Check(string.Join(",", entries.Select(e => $"{e.Id}:{e.Cost}")) == "a:Free,b:Paid,c:Unknown,d:Free,e:Unknown",
+        "Listed flags must be read as given, a missing flag must take the channel default, odd values must be unknown, and duplicates or blank IDs dropped.");
+    Check(ModelCosts.ParseList(listed.RootElement, Providers.Grok).Single(e => e.Id == "d").Cost == ModelCost.Unknown, "A missing flag on a per-model channel must stay unknown.");
+}
+using (var malformed = JsonDocument.Parse("""{"object":"list"}"""))
+{
+    bool refused = false;
+    try { ModelCosts.ParseList(malformed.RootElement, Providers.DeepSeek); } catch (FormatException) { refused = true; }
+    Check(refused, "A model list without data must be refused rather than read as empty.");
+}
+Check(ModelCosts.Summary(Array.Empty<ModelEntry>()) == "", "An empty list must produce no summary.");
+Check(ModelCosts.Summary(new[] { new ModelEntry("g", ModelCost.Unknown) }).Contains("未标明哪些模型免费", StringComparison.Ordinal), "An all-unknown list must say so instead of reporting zero free models.");
+Check(ModelCosts.Summary(new[] { new ModelEntry("x", ModelCost.Free), new ModelEntry("y", ModelCost.Paid), new ModelEntry("z", ModelCost.Unknown) }) == "免费 1 个，付费 1 个，未标明 1 个。免费模型：x。",
+    "A mixed list must give every count and name the free models.");
+Check(ModelCosts.Summary(new[] { new ModelEntry("x", ModelCost.Free), new ModelEntry("w", ModelCost.Free) }) == "免费 2 个，付费 0 个。", "An all-free list must not repeat every ID.");
+Check(ModelCosts.Summary(new[] { new ModelEntry("p", ModelCost.Paid), new ModelEntry("u", ModelCost.Unknown), new ModelEntry("v", ModelCost.Unknown) }) == "目录未标明哪些模型免费：明确付费 1 个，其余 2 个未标明，实际以账号权限和上游计费为准。",
+    "A list that marks some models paid and none free must not claim zero free models.");
+Check(ModelCosts.Summary(new[] { new ModelEntry("p", ModelCost.Paid) }) == "免费 0 个，付费 1 个。", "An all-paid list may say there is no free model.");
+Check(ModelCosts.Label(ModelCost.Free) == "免费" && ModelCosts.Label(ModelCost.Paid) == "付费" && ModelCosts.Label(ModelCost.Unknown) == "未标明", "Labels must read as free, paid and unstated.");
 Console.WriteLine($"PASS: {assertions} core checks");
 
 

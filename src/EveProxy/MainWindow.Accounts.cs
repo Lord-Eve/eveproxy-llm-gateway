@@ -327,6 +327,19 @@ public partial class MainWindow
     private bool CanStartDeepAiOperation() => settings.Provider == Providers.DeepAi && CanMutateConfig;
     private Func<HttpClient>? ProviderHttpFactory { get; set; }
     private string BuddyModelCacheKey() => settings.Provider + ":" + settings.Accounts.FirstOrDefault(a => a.Provider == settings.Provider && a.Enabled)?.Id;
+
+    // The dropdown hides only models the catalog marks as paid; unstated ones stay listed, and the
+    // model name already typed in is kept even when the filter hides it.
+    private void ShowCatalogModels(ModelEntry[]? catalog)
+    {
+        shownCatalog = catalog;
+        string typed = BuddyModelBox.Text;
+        BuddyModelBox.ItemsSource = catalog == null ? new[] { settings.Model }
+            : catalog.Where(model => HidePaidModelsBox.IsChecked != true || model.Cost != ModelCost.Paid).Select(model => model.Id).ToArray();
+        BuddyModelBox.Text = typed;
+    }
+
+    private void HidePaidModels_Changed(object sender, RoutedEventArgs e) => ShowCatalogModels(shownCatalog);
     private HttpClient CreateProviderHttp() => ProviderHttpFactory != null ? ProviderHttpFactory() : GatewayHttp.CreateClient(settings.ProxyUrl, TimeSpan.FromSeconds(30));
     private static Task OpenBrowserAsync(Uri url) { Process.Start(new ProcessStartInfo(url.AbsoluteUri) { UseShellExecute = true }); return Task.CompletedTask; }
 
@@ -396,11 +409,11 @@ public partial class MainWindow
             var client = new BuddyClient(http, account, (id, tokens) => Dispatcher.Invoke(() => SaveBuddyTokens(provider, id, tokens)));
             var models = await client.FetchModelsAsync(cancellation.Token);
             cancellation.Token.ThrowIfCancellationRequested(); if (quitting) return;
-            var ids = models.Select(model => model.Id).Distinct(StringComparer.Ordinal).ToArray();
-            if (ids.Length == 0) throw new InvalidOperationException("账号没有返回可用模型，未替换当前测试模型。");
-            buddyModels[provider + ":" + account.Id] = ids; string typed = BuddyModelBox.Text; BuddyModelBox.ItemsSource = ids; BuddyModelBox.Text = typed;
-            var gated = models.Where(model => model.Tier != null).Select(model => $"{model.Id}（{model.Tier}）").ToArray();
-            BuddyModelsStatus.Text = $"已读取 {ids.Length} 个模型；选择后点击“保存模型”。目录不按账号套餐过滤，不代表每个模型都能调用。"
+            var catalog = models.DistinctBy(model => model.Id, StringComparer.Ordinal).Select(model => new ModelEntry(model.Id, model.Cost)).ToArray();
+            if (catalog.Length == 0) throw new InvalidOperationException("账号没有返回可用模型，未替换当前测试模型。");
+            buddyModels[provider + ":" + account.Id] = catalog; ShowCatalogModels(catalog);
+            var gated = models.Where(model => model.Cost == ModelCost.Paid).Select(model => $"{model.Id}（{model.Tier}）").Distinct(StringComparer.Ordinal).ToArray();
+            BuddyModelsStatus.Text = $"已读取 {catalog.Length} 个模型；选择后点击“保存模型”。目录不按账号套餐过滤，不代表每个模型都能调用。" + ModelCosts.Summary(catalog)
                 + (gated.Length == 0 ? "" : $"以下模型有套餐限制，免费账号调用会报 11158：{string.Join("、", gated)}。");
             Tell("账号模型目录已读取，未发送模型对话。");
         }
@@ -513,13 +526,12 @@ public partial class MainWindow
             using var http = CreateProviderHttp();
             var models = await new DeepAiClient(http, account).FetchModelsAsync(cancellation.Token);
             cancellation.Token.ThrowIfCancellationRequested(); if (quitting) return;
-            var ids = models.Select(model => model.Id).Distinct(StringComparer.Ordinal).ToArray();
-            if (ids.Length == 0) throw new InvalidOperationException("DeepAI Code 没有返回可用模型，未替换当前测试模型。");
-            buddyModels[Providers.DeepAi + ":" + account.Id] = ids; string typed = BuddyModelBox.Text; BuddyModelBox.ItemsSource = ids; BuddyModelBox.Text = typed;
-            int freeCount = models.Count(m => m.IsFree), paidCount = models.Count - freeCount;
-            var responsesOnly = models.Where(m => m.IsResponsesOnly).Select(m => m.Id).ToArray();
-            int imageCount = models.Count(m => m.SupportsImages == true);
-            BuddyModelsStatus.Text = $"已读取 {ids.Length} 个模型（免费 {freeCount} 个，付费 {paidCount} 个，{imageCount} 个声明支持图片输入）；选择后点击“保存模型”。"
+            var catalog = models.DistinctBy(model => model.Id, StringComparer.Ordinal).Select(model => new ModelEntry(model.Id, model.Cost)).ToArray();
+            if (catalog.Length == 0) throw new InvalidOperationException("DeepAI Code 没有返回可用模型，未替换当前测试模型。");
+            buddyModels[Providers.DeepAi + ":" + account.Id] = catalog; ShowCatalogModels(catalog);
+            var responsesOnly = models.Where(m => m.IsResponsesOnly).Select(m => m.Id).Distinct(StringComparer.Ordinal).ToArray();
+            int imageCount = models.DistinctBy(m => m.Id, StringComparer.Ordinal).Count(m => m.SupportsImages == true);
+            BuddyModelsStatus.Text = $"已读取 {catalog.Length} 个模型（{imageCount} 个声明支持图片输入）；选择后点击“保存模型”。" + ModelCosts.Summary(catalog)
                 + (responsesOnly.Length == 0 ? "" : $"以下模型仅支持 /v1/responses：{string.Join("、", responsesOnly)}。");
             Tell("DeepAI Code 模型目录已读取，未发送模型对话或签到。");
         }

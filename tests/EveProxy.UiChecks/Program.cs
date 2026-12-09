@@ -521,8 +521,21 @@ internal static class Program
         Check(((ComboBox)window.FindName("BuddyModelBox")).IsEditable && ((ComboBox)window.FindName("BuddyModelBox")).Text == "glm-5.3-flash" && accounts.Items.Count == 1 && !accounts.Items[0].ToString()!.Contains("fixture-deepai-apikey") && !AccountDisplay.SafeMetadata((Account)accounts.Items[0]!).Contains("fixture-deepai-apikey"), "DeepAI Code account filtering must hide Api-Key values and retain an editable default model.");
         accounts.SelectedIndex = 0;
         Check(((PasswordBox)window.FindName("DeepAiApiKeyBox")).Password.Length == 0 && ((TextBlock)window.FindName("DeepAiLoginStatus")).Text.Contains("已保存"), "Selecting a saved DeepAI Code account must keep its Api-Key hidden.");
-        var modelCache = (Dictionary<string, string[]>)typeof(MainWindow).GetField("buddyModels", flags)!.GetValue(window)!;
-        modelCache[Providers.DeepAi + ":" + deepAiAccount.Id] = ["stale-cached-model"];
+        var modelCache = (Dictionary<string, ModelEntry[]>)typeof(MainWindow).GetField("buddyModels", flags)!.GetValue(window)!;
+        modelCache[Providers.DeepAi + ":" + deepAiAccount.Id] = [new("glm-5.3-flash", ModelCost.Free), new("gpt-6.2-astra", ModelCost.Paid), new("plain", ModelCost.Unknown)];
+        typeof(MainWindow).GetMethod("LoadSettings", flags)!.Invoke(window, null);
+        var catalogBox = (ComboBox)window.FindName("BuddyModelBox"); var hidePaid = (CheckBox)window.FindName("HidePaidModelsBox");
+        Check(hidePaid.IsChecked != true && catalogBox.Items.Cast<string>().SequenceEqual(new[] { "glm-5.3-flash", "gpt-6.2-astra", "plain" }) && catalogBox.Text == "glm-5.3-flash",
+            "With the paid filter off, the cached catalog must list every model and keep the saved model.");
+        Check(System.Windows.Automation.AutomationProperties.GetName(hidePaid) == "隐藏付费模型", "The paid filter switch must keep its accessible name.");
+        hidePaid.IsChecked = true;
+        Check(catalogBox.Items.Cast<string>().SequenceEqual(new[] { "glm-5.3-flash", "plain" }) && catalogBox.Text == "glm-5.3-flash",
+            "Hiding paid models must drop only models marked paid, keep unstated ones listed and keep the typed model.");
+        catalogBox.Text = "gpt-6.2-astra"; hidePaid.IsChecked = false; hidePaid.IsChecked = true;
+        Check(catalogBox.Text == "gpt-6.2-astra", "Toggling the filter must not overwrite a model name typed in by hand, even one the filter hides.");
+        hidePaid.IsChecked = false;
+        Check(catalogBox.Items.Count == 3, "Turning the filter off must bring the paid models back.");
+        modelCache[Providers.DeepAi + ":" + deepAiAccount.Id] = [new("stale-cached-model", ModelCost.Unknown)];
         using (var isolatedSaveDir = new TempDataScope())
         {
             ((PasswordBox)window.FindName("DeepAiApiKeyBox")).Password = "fixture-deepai-new-apikey-9876543210";

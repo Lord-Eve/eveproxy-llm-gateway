@@ -254,6 +254,8 @@ internal static class Scenarios
         h.WaitUntil(() => probe.IsEnabled, "the probe to be available");
         Harness.Invoke(probe);
         h.WaitUntil(() => h.TextOf(window, "Notice").Contains("本地接口正常，可用模型：") && h.TextOf(window, "Notice").Contains("grok-build"), "the probe result");
+        // Grok's preset list says nothing about cost, so the probe must not report any model as free.
+        h.WaitUntil(() => h.TextOf(window, "Notice").Contains("未标明哪些模型免费"), "the probe to report that Grok models carry no free label");
         h.CheckAccessibleNames(window, "running service");
         Harness.Select(h.Get(window, "NavWorkspace"));
 

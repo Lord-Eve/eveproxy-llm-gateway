@@ -165,13 +165,16 @@ internal sealed class EngineHost : IDisposable
         return request;
     }
 
-    public async Task<string[]> ModelsAsync()
+    // Each model carries the "free" flag the gateway listed; the DeepSeek engine lists none, so
+    // its models take the channel default.
+    public async Task<List<ModelEntry>> ModelsAsync()
     {
+        string provider = active?.Provider ?? "";
         using var request = Request(HttpMethod.Get, "/v1/models");
         using var response = await http.SendAsync(request);
         response.EnsureSuccessStatusCode();
         using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-        return doc.RootElement.GetProperty("data").EnumerateArray().Select(m => m.GetProperty("id").GetString()!).ToArray();
+        return ModelCosts.ParseList(doc.RootElement, provider);
     }
 
     public async Task<JsonElement> AdminAsync(string resource)
