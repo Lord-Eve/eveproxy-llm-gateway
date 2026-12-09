@@ -1,5 +1,18 @@
 # 验证记录
 
+## v1.4.0 免费模型标注、开机自动启动与自动启动重试
+
+2026-12-10，PR Lord-Eve/eveproxy-llm-gateway#25 压缩合并为 `1f8e06a`，main 的内容与该 PR 的最后提交 `637fa96`（已处理评审意见）完全相同，该提交通过 GitHub Actions（[CI 记录](https://github.com/Lord-Eve/eveproxy-llm-gateway/actions/runs/48371212166)）。`windows-latest` 上通过的检查：
+
+- 304 项核心检查，新增：DeepAI Code 目录价格、Buddy 套餐标记、Grok 与网页通道的免费判定，未标明不当成免费；启动项命令的引号与 `--tray` 参数、超过 260 字符的命令被拒绝、网络路径不探测是否存在。
+- 37 项 Windows 原生检查：在临时注册表键（不读写真实启动项列表）中写入、读回并删除本程序的值，超长命令写入前即被拒绝，识别被任务管理器禁用的启动项，重新开启只清除本程序自己的禁用标记。
+- 247 项 WPF 界面检查（两个新开关的无障碍名称，经 UI 自动化切换开机自动启动开关会写入或删除临时注册表键中的启动项）、337 项端到端界面检查。
+- 18 项引擎契约检查、110 项清言网关检查、54 项 Grok 检查、327 项 Buddy 检查、199 项 DeepAI Code 检查、39 项更新检查、36 项发布流程场景；三个组件包合起来与完整包逐文件一致，共 743 个文件（程序 115、运行时 625、引擎 3）。
+
+`ubuntu-latest` 上通过的检查：Lean 4.36.0 检查 80 条定理，其中 35 条针对提取的事实；9 个 TLC 模型配置，服务启停模型加入自动重试计时，验证停止、退出或切换通道后不再重试、只有自动启动会重试、重试有限次后结束，并以去掉停止时取消重试的变体确认 `NoRetryAfterStop` 会被违反。
+
+发版提交只改版本号与文档，在 Linux 上重新生成架构事实后通过 `verification/run.py`，并通过核心、Buddy、DeepAI Code、Grok 与清言网关检查。未验证：真实账号下各通道目录的免费标注、实际重启登录后的开机启动、开机时网络晚就绪的自动重试。
+
 ## v1.3.1 检查更新直读 GitHub 发布页
 
 2026-12-07，PR Lord-Eve/eveproxy-llm-gateway#24 压缩合并后，main 的内容与该 PR 的最后提交 `131bdb9`（已处理评审意见）完全相同，该提交通过 GitHub Actions（[CI 记录](https://github.com/Lord-Eve/eveproxy-llm-gateway/actions/runs/47826107583)）。`windows-latest` 上通过的检查：
