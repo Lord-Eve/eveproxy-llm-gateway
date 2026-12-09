@@ -46,7 +46,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private CancellationTokenSource? buddyOperationCancellation;
     private CancellationTokenSource? deepAiOperationCancellation;
     private DeepAiLoginInput? deepAiLoginInput;
-    private readonly Dictionary<string, string[]> buddyModels = new();
+    // Catalog cache per channel and account: every model with its cost, before the paid filter.
+    private readonly Dictionary<string, ModelEntry[]> buddyModels = new();
+    private ModelEntry[]? shownCatalog;
     private readonly Dictionary<Button, (object OriginalContent, int Sequence)> pendingCopyRestores = new();
     private bool copying;
 
@@ -83,6 +85,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         });
         engine.BuddyTokensChanged += (id, tokens) => Dispatcher.Invoke(() => SaveBuddyTokens(settings.Provider, id, tokens));
         Loaded += (_, _) => { NameCaptionButtons(); Initialize(); };
+        // The startup list can change outside the program (Task Manager, Settings, another copy), so it is re-read on return.
+        RefreshStartupState();
+        Activated += (_, _) => RefreshStartupState();
         timer.Tick += async (_, _) => await RefreshAsync();
     }
 
@@ -235,7 +240,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             RefreshProviderChannelItems();
             GrokModelBox.ItemsSource = GrokProtocol.Models;
             GrokModelBox.SelectedItem = settings.GrokModel;
-            BuddyModelBox.ItemsSource = buddyModels.TryGetValue(BuddyModelCacheKey(), out var models) ? models : new[] { settings.Model };
+            ShowCatalogModels(buddyModels.TryGetValue(BuddyModelCacheKey(), out var models) ? models : null);
             BuddyModelBox.Text = settings.Model;
             QingyanThinkingBox.IsChecked = settings.QingyanThinking;
             QingyanReuseBox.IsChecked = settings.QingyanReuseConversation;
@@ -302,7 +307,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             AccountEditorCard.Visibility = Visibility.Collapsed;
             UpdateEmptyAccountsVisibility();
             // A failed start belonged to the previous channel; the new one starts out stopped (§6).
-            poolStatus = null; startFailure = null;
+            poolStatus = null; startFailure = null; CancelStartRetry();
             TestReply.Text = "尚未测试";
             UpdateState();
             BuddyModelsStatus.Text = ProviderTexts.InitialModelCatalogStatus(settings.Provider);
@@ -360,8 +365,10 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
         StartButton.IsEnabled = editable;
         StartButton.Visibility = running || busy ? Visibility.Collapsed : Visibility.Visible;
-        StopButton.IsEnabled = (running || busy) && !stopInProgress;
-        StopButton.Visibility = running || busy ? Visibility.Visible : Visibility.Collapsed;
+        // A retry waiting after a failed automatic start can be cancelled with the stop button.
+        bool retrying = startRetry != null && !running && !busy;
+        StopButton.IsEnabled = (running || busy || retrying) && !stopInProgress;
+        StopButton.Visibility = running || busy || retrying ? Visibility.Visible : Visibility.Collapsed;
         RunningLockBar.Visibility = running || busy ? Visibility.Visible : Visibility.Collapsed;
 
         ProviderBox.IsEnabled = GrokModelBox.IsEnabled = editable;
@@ -392,7 +399,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         CheckUpdatesButton.IsEnabled = !checkingUpdates && !updating;
         CancelUpdateButton.Visibility = UpdateProgressBar.Visibility = updating ? Visibility.Visible : Visibility.Collapsed;
 
-        ServiceStatus.Text = stopInProgress ? "停止中" : busy ? "正在启动" : ready ? poolStatus?.Title ?? "账号状态待确认" : running ? "初始化中" : startFailure != null ? "自动启动失败" : "已停止";
+        ServiceStatus.Text = stopInProgress ? "停止中" : busy ? "正在启动" : ready ? poolStatus?.Title ?? "账号状态待确认" : running ? "初始化中" : startFailure != null ? (retrying ? "等待自动重试" : "自动启动失败") : "已停止";
 
         // The pill takes its tone from the same state as the core card, so "停止中" and "初始化中" are amber too.
         var visual = ServiceVisuals.Of(stopInProgress, busy, running, ready, startFailure != null);
@@ -401,11 +408,12 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         ServiceDetail.Text = ready
             ? poolStatus?.Detail ?? "本地端口已启动，账号状态尚未确认；请等待状态读取或查看日志。"
             : busy ? "正在连接上游并初始化账号，最长等待 3 分钟；可随时停止。"
+            : startFailure != null && retrying ? startFailure + " " + retryNote + "可点击“重新启动”立即重试，或点击“取消重试”保持停止。"
             : startFailure != null ? startFailure + " 修正后可点击“启动服务”重试。"
             : "服务已停止，账号和连接设置可修改。";
         ServiceDetail.ToolTip = ServiceDetail.Text;
         StartCaption.Text = startFailure != null && !running && !busy ? "重新启动" : "启动服务";
-        StopCaption.Text = stopInProgress ? "停止中…" : "停止服务";
+        StopCaption.Text = stopInProgress ? "停止中…" : retrying ? "取消重试" : "停止服务";
         tray?.SetStatus(ServiceStatus.Text);
 
         // The window's ServiceStates group switches every part that shows the visual state.
@@ -598,6 +606,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     {
         if (quitting) return;
         quitting = true;
+        CancelStartRetry();
         timer.Stop();
         testCancellation?.Cancel();
         updateCancellation.Cancel();

@@ -15,6 +15,16 @@ if (args.Length == 1 && args[0] == "--tools-only")
     Console.WriteLine($"PASS: {checks} Qingyan tool bridge and mock Exa loop checks (no real accounts)");
     return;
 }
+// Automatic starts retry only failures a network or local proxy coming up later can cure.
+Check(GatewayHttp.IsTransientStartFailure(new HttpRequestException("fixture: name not resolved")), "A connection that could not be made must be retried.");
+Check(GatewayHttp.IsTransientStartFailure(new HttpRequestException("fixture", null, HttpStatusCode.BadGateway)), "A 5xx carried by HttpRequestException must be retried.");
+Check(!GatewayHttp.IsTransientStartFailure(new HttpRequestException("fixture", null, HttpStatusCode.Unauthorized)), "A 4xx answer must not be retried: it would fail the same way again.");
+Check(GatewayHttp.IsTransientStartFailure(new UpstreamException(502, "上游连接失败", inner: new HttpRequestException("fixture: connection reset"))), "A wrapped transport failure must be retried.");
+Check(!GatewayHttp.IsTransientStartFailure(new UpstreamException(502, "上游返回 502")) && !GatewayHttp.IsTransientStartFailure(new UpstreamException(401, "授权失效")), "An upstream answer must not be retried.");
+Check(!GatewayHttp.IsTransientStartFailure(new UpstreamException(502, "fixture", inner: new HttpRequestException("fixture", null, HttpStatusCode.Forbidden))), "A wrapped 4xx answer must not be retried.");
+Check(GatewayHttp.IsTransientStartFailure(new UpstreamException(403, "not_available", exitBlocked: true)), "An exit network the upstream refused must be retried: the proxy may not be up yet.");
+Check(!GatewayHttp.IsTransientStartFailure(new IOException("端口 22217 已被占用")) && !GatewayHttp.IsTransientStartFailure(new IOException("协议引擎已退出（代码 1）")), "Port conflicts and an exited DeepSeek engine must not be retried.");
+Check(!GatewayHttp.IsTransientStartFailure(new InvalidOperationException("没有启用的账号")) && !GatewayHttp.IsTransientStartFailure(new IOException("启动已取消或超过 3 分钟")), "Settings errors and the 3-minute limit must not be retried.");
 int Port() { var listener = new TcpListener(IPAddress.Loopback, 0); listener.Start(); int port = ((IPEndPoint)listener.LocalEndpoint).Port; listener.Stop(); return port; }
 Settings SettingsFor(int quota = 30) => new() { Provider = Providers.Qingyan, Port = Port(), HourlyQuota = quota, Accounts = [new Account { Name = "本地模拟账号", Provider = Providers.Qingyan, RefreshToken = "fixture-refresh-only-0123456789" }] };
 var settings = SettingsFor();
@@ -36,7 +46,10 @@ using (var request = new HttpRequestMessage(HttpMethod.Get, "models"))
 }
 using (var response = await http.GetAsync("models"))
 {
-    Check(response.IsSuccessStatusCode && (await response.Content.ReadAsStringAsync()).Contains("qingyan-default"), "Model discovery must use the selected web platform alias.");
+    string listed = await response.Content.ReadAsStringAsync();
+    Check(response.IsSuccessStatusCode && listed.Contains("qingyan-default"), "Model discovery must use the selected web platform alias.");
+    using var models = JsonDocument.Parse(listed);
+    Check(models.RootElement.GetProperty("data")[0].GetProperty("free").ValueKind == JsonValueKind.True, "The free Qingyan web mode must be listed as free.");
 }
 using (var response = await http.GetAsync("../admin/api/status")) Check(response.StatusCode == HttpStatusCode.NotFound, "Public API keys must not expose administrative routes.");
 async Task<HttpResponseMessage> Chat(string json) => await http.PostAsync("chat/completions", new StringContent(json, Encoding.UTF8, "application/json"));

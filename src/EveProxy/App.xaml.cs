@@ -51,11 +51,9 @@ public partial class App : Application
     // An isolated data directory is a separate instance, so testing it cannot signal the user's running program.
     private static string InstanceScope()
     {
-        static string Normalize(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)).ToUpperInvariant();
-        string root = Normalize(PrivateStorage.Root);
-        // The legacy folder is the same default data before and after its one-time move, and an older build uses it.
-        bool standard = root == Normalize(PrivateStorage.DefaultRoot) || root == Normalize(PrivateStorage.LegacyRoot);
-        return Environment.UserName + (standard ? "" : "-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(root)))[..16]);
+        if (PrivateStorage.UsesDefaultRoot) return Environment.UserName;
+        string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(PrivateStorage.Root)).ToUpperInvariant();
+        return Environment.UserName + "-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(root)))[..16];
     }
     protected override void OnExit(ExitEventArgs e) { startRequestWait?.Unregister(null); startRequest?.Dispose(); instance?.Dispose(); base.OnExit(e); }
 }

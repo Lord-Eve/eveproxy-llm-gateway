@@ -3,12 +3,14 @@
 (* Starting, stopping and remembering the local service in the desktop     *)
 (* shell:                                                                  *)
 (*   MainWindow.Service.cs  StartServiceAsync, StopServiceAsync,           *)
+(*                          RetryStartAsync (automatic-start retry),       *)
 (*                          StartRequested (--start-service), RefreshAsync *)
 (*   MainWindow.xaml.cs     Initialize (launch decision), QuitAsync,       *)
-(*                          Provider_SelectionChanged (clears a failure)   *)
+(*                          Provider_SelectionChanged (clears a failure    *)
+(*                          and cancels a pending retry)                   *)
 (*   EngineHost.cs          StartAsync / StopAsync, their SemaphoreSlim    *)
 (*                          gate and the `starting` cancellation source    *)
-(*   ServiceLaunch.cs       ShouldStart, AfterUpdateResume                 *)
+(*   ServiceLaunch.cs       ShouldStart, AfterUpdateResume, RetryDelay     *)
 (*                                                                         *)
 (* All of this runs on the WPF dispatcher thread, so the code between two  *)
 (* awaits is one atomic step. Calling an async method runs its synchronous *)
@@ -21,7 +23,10 @@ CONSTANTS
     MaxLaunches,   \* model-checking bound on launches
     MaxStops,      \* model-checking bound on stop requests per launch
     StopGuard,     \* TRUE as in the code; FALSE drops `stops == stopRequests` (mutation check)
-    QuitGuard      \* TRUE as in the code; FALSE drops `!quitting` (mutation check)
+    QuitGuard,     \* TRUE as in the code; FALSE drops `!quitting` (mutation check)
+    MaxRetries,    \* ServiceLaunch.RetryDelays.Count (bounded lower than the code's 5 for the model checker)
+    RetryGuard     \* TRUE as in the code; FALSE drops both CancelStartRetry in StopServiceAsync and the
+                   \* `stops != stopRequests` check in RetryStartAsync (mutation check)
 
 Callers == {"stop", "quit", "crash"}       \* callers of EngineHost.StopAsync
 Users == {"start"} \cup Callers            \* EngineHost operations that take the gate
@@ -41,11 +46,18 @@ VARIABLES
     token,            \* the `starting` source: None | "live" | "cancelled"
     running, ready,   \* EngineHost.IsRunning, EngineHost.IsReady
     intent,           \* ghost: the user's latest explicit choice, "none" | "run" | "stop"
-    exitedRunning     \* ghost: QuitAsync finished while the engine was still running
+    exitedRunning,    \* ghost: QuitAsync finished while the engine was still running
+    startAttempt,     \* StartServiceAsync's `failedAttempts` argument
+    retry,            \* startRetry: "none" | "pending" (a RetryStartAsync delay is running)
+    retryStops, retryAttempt,   \* RetryStartAsync's `stops` snapshot and `failedAttempts` argument
+    retryStale,       \* ghost: a stop or quit was requested while the pending retry kept waiting
+    staleRetryStart   \* ghost: a retry started the service although a stop or quit came after it was scheduled
+
+RetryVars == <<startAttempt, retry, retryStops, retryAttempt, retryStale, staleRetryStart>>
 
 vars == <<desired, launches, app, busy, stopInProgress, quitting, stopRequests, failed, startPc,
           startManual, startStops, stopPc, quitPc, crashPc, gate, waiting, host, hostOk, token,
-          running, ready, intent, exitedRunning>>
+          running, ready, intent, exitedRunning, RetryVars>>
 
 TypeOK ==
     /\ desired \in {"unset", "on", "off"}
@@ -57,6 +69,8 @@ TypeOK ==
     /\ token \in {None, "live", "cancelled"}
     /\ stopRequests \in 0..MaxStops
     /\ intent \in {"none", "run", "stop"}
+    /\ startAttempt \in 0..MaxRetries /\ retryAttempt \in 0..MaxRetries
+    /\ retry \in {"none", "pending"} /\ retryStops \in 0..MaxStops
 
 Init ==
     /\ desired = "unset" /\ launches = 0 /\ app = "down"
@@ -66,6 +80,8 @@ Init ==
     /\ gate = None /\ waiting = <<>> /\ host = [u \in Users |-> "idle"] /\ hostOk = FALSE
     /\ token = None /\ running = FALSE /\ ready = FALSE
     /\ intent = "none" /\ exitedRunning = FALSE
+    /\ startAttempt = 0 /\ retry = "none" /\ retryStops = 0 /\ retryAttempt = 0
+    /\ retryStale = FALSE /\ staleRetryStart = FALSE
 
 \* SemaphoreSlim.Release: the slot passes to the first waiter, whose continuation runs later.
 Release ==
@@ -128,7 +144,7 @@ Rest == <<desired, launches, app, intent, exitedRunning>>
 HostStartResume ==
     /\ host["start"] = "wait" /\ gate = "start"
     /\ StartWithGate
-    /\ UNCHANGED <<UiFields, Rest>>
+    /\ UNCHANGED <<UiFields, Rest, RetryVars>>
 
 \* The awaited startup finishes: ready, failed (port in use, login error, the engine exited, the
 \* 3-minute limit), or cancelled by StopAsync.
@@ -142,24 +158,24 @@ HostBooted ==
        \/ /\ ready' = FALSE /\ running' = FALSE /\ hostOk' = FALSE
           /\ host' = [host EXCEPT !["start"] = "disposing"]
           /\ UNCHANGED <<gate, waiting, token>>
-    /\ UNCHANGED <<UiFields, Rest>>
+    /\ UNCHANGED <<UiFields, Rest, RetryVars>>
 
 HostStartDisposed ==
     /\ host["start"] = "disposing"
     /\ token' = None /\ host' = [host EXCEPT !["start"] = "done"]
     /\ Release
-    /\ UNCHANGED <<hostOk, running, ready, UiFields, Rest>>
+    /\ UNCHANGED <<hostOk, running, ready, UiFields, Rest, RetryVars>>
 
 HostStopResume(c) ==
     /\ host[c] = "wait" /\ gate = c
     /\ StopWithGate(c)
-    /\ UNCHANGED <<token, hostOk, UiFields, Rest>>
+    /\ UNCHANGED <<token, hostOk, UiFields, Rest, RetryVars>>
 
 HostStopDisposed(c) ==
     /\ host[c] = "disposing"
     /\ host' = [host EXCEPT ![c] = "done"]
     /\ Release
-    /\ UNCHANGED <<token, hostOk, running, ready, UiFields, Rest>>
+    /\ UNCHANGED <<token, hostOk, running, ready, UiFields, Rest, RetryVars>>
 
 (***************************************************************************)
 (* MainWindow                                                              *)
@@ -167,23 +183,39 @@ HostStopDisposed(c) ==
 
 CanStart == app = "up" /\ ~quitting /\ ~running /\ ~busy /\ ~stopInProgress /\ host["start"] = "idle"
 
-StartFields(manual) ==
+\* StartServiceAsync's synchronous prefix; it first cancels a pending retry (CancelStartRetry).
+StartFields(manual, attempt) ==
     /\ failed' = FALSE /\ startStops' = stopRequests /\ startManual' = manual
-    /\ busy' = TRUE /\ startPc' = "awaiting"
+    /\ busy' = TRUE /\ startPc' = "awaiting" /\ startAttempt' = attempt
+    /\ retry' = "none" /\ retryStale' = FALSE
 
-\* "启动服务": the user asks for the service.
+\* "启动服务" (also "重新启动" while a retry waits): the user asks for the service.
 ClickStart ==
     /\ CanStart
-    /\ StartFields(TRUE) /\ CallStart /\ intent' = "run"
+    /\ StartFields(TRUE, 0) /\ CallStart /\ intent' = "run"
     /\ UNCHANGED <<desired, launches, app, stopInProgress, quitting, stopRequests, stopPc, quitPc,
-                   crashPc, exitedRunning>>
+                   crashPc, exitedRunning, retryStops, retryAttempt, staleRetryStart>>
 
 \* StartRequested: a later launch with --start-service signalled the running instance.
 SignalStart ==
     /\ CanStart
-    /\ StartFields(FALSE) /\ CallStart
+    /\ StartFields(FALSE, 0) /\ CallStart
     /\ UNCHANGED <<desired, launches, app, stopInProgress, quitting, stopRequests, stopPc, quitPc,
-                   crashPc, intent, exitedRunning>>
+                   crashPc, intent, exitedRunning, retryStops, retryAttempt, staleRetryStart>>
+
+\* RetryStartAsync after its delay: it starts again only if nothing superseded it (the code also
+\* checks updating and signing in, which this model folds into CanStart's environment).
+RetryFires ==
+    /\ retry = "pending"
+    /\ IF CanStart /\ (retryStops = stopRequests \/ ~RetryGuard)
+       THEN /\ StartFields(FALSE, retryAttempt) /\ CallStart
+            /\ staleRetryStart' = (staleRetryStart \/ retryStale)
+            /\ UNCHANGED <<desired, launches, app, stopInProgress, quitting, stopRequests, stopPc,
+                           quitPc, crashPc, intent, exitedRunning, retryStops, retryAttempt>>
+       ELSE /\ retry' = "none" /\ retryStale' = FALSE
+            /\ UNCHANGED <<desired, launches, app, UiFields, gate, waiting, host, hostOk, token,
+                           running, ready, intent, exitedRunning, startAttempt, retryStops,
+                           retryAttempt, staleRetryStart>>
 
 \* The continuation after `await engine.StartAsync`. A manual success is remembered only if no stop
 \* was requested meanwhile and the program is not quitting; failures of automatic starts show no dialog.
@@ -199,9 +231,19 @@ StartContinue ==
                  THEN /\ startPc' = "dialog" /\ UNCHANGED <<busy, failed, desired>>
                  ELSE /\ failed' = TRUE /\ busy' = FALSE /\ startPc' = "idle" /\ UNCHANGED desired
             ELSE /\ busy' = FALSE /\ startPc' = "idle" /\ UNCHANGED <<failed, desired>>
+    \* A failed automatic start that IsTransientStartFailure accepts schedules the next attempt while
+    \* RetryDelay still has one; any other outcome schedules nothing.
+    /\ IF /\ ~hostOk /\ ~startManual /\ startAttempt < MaxRetries
+          /\ ~quitting /\ ~stopInProgress /\ startStops = stopRequests
+       THEN \E transient \in BOOLEAN :
+              IF transient
+              THEN /\ retry' = "pending" /\ retryStops' = startStops /\ retryAttempt' = startAttempt + 1
+                   /\ retryStale' = FALSE
+              ELSE UNCHANGED <<retry, retryStops, retryAttempt, retryStale>>
+       ELSE UNCHANGED <<retry, retryStops, retryAttempt, retryStale>>
     /\ UNCHANGED <<launches, app, stopInProgress, quitting, stopRequests, startManual, startStops,
                    stopPc, quitPc, crashPc, gate, waiting, hostOk, token, running, ready, intent,
-                   exitedRunning>>
+                   exitedRunning, startAttempt, staleRetryStart>>
 
 \* The user dismisses the modal error of a failed manual start.
 CloseDialog ==
@@ -209,40 +251,48 @@ CloseDialog ==
     /\ busy' = FALSE /\ startPc' = "idle"
     /\ UNCHANGED <<desired, launches, app, stopInProgress, quitting, stopRequests, failed, startManual,
                    startStops, stopPc, quitPc, crashPc, gate, waiting, host, hostOk, token, running,
-                   ready, intent, exitedRunning>>
+                   ready, intent, exitedRunning, RetryVars>>
 
-\* "停止服务" from the command bar, the lock bar or the tray menu: remembered at once.
+\* "停止服务" from the command bar, the lock bar or the tray menu ("取消重试" while a retry waits):
+\* remembered at once, and a pending retry is cancelled.
 ClickStop ==
     /\ app = "up" /\ ~stopInProgress /\ stopRequests < MaxStops
     /\ stopInProgress' = TRUE /\ stopRequests' = stopRequests + 1 /\ failed' = FALSE
     /\ desired' = "off" /\ intent' = "stop" /\ stopPc' = "awaiting"
     /\ CallStop("stop")
+    /\ IF RetryGuard
+       THEN retry' = "none" /\ retryStale' = FALSE
+       ELSE retry' = retry /\ retryStale' = (retry = "pending")
     /\ UNCHANGED <<launches, app, busy, quitting, startPc, startManual, startStops, quitPc, crashPc,
-                   exitedRunning>>
+                   exitedRunning, startAttempt, retryStops, retryAttempt, staleRetryStart>>
 
 StopContinue ==
     /\ stopPc = "awaiting" /\ host["stop"] = "done"
     /\ host' = [host EXCEPT !["stop"] = "idle"] /\ stopInProgress' = FALSE /\ stopPc' = "idle"
     /\ UNCHANGED <<desired, launches, app, busy, quitting, stopRequests, failed, startPc, startManual,
                    startStops, quitPc, crashPc, gate, waiting, hostOk, token, running, ready, intent,
-                   exitedRunning>>
+                   exitedRunning, RetryVars>>
 
 \* Choosing another channel (Save refuses while the engine runs or a start or stop is in progress):
-\* a failed start belonged to the previous channel, so the window shows stopped again.
+\* a failed start belonged to the previous channel, so the window shows stopped again, and a retry
+\* of it is cancelled.
 SwitchChannel ==
     /\ app = "up" /\ ~running /\ ~busy /\ ~stopInProgress
-    /\ failed' = FALSE
+    /\ failed' = FALSE /\ retry' = "none" /\ retryStale' = FALSE
     /\ UNCHANGED <<desired, launches, app, busy, stopInProgress, quitting, stopRequests, startPc,
                    startManual, startStops, stopPc, quitPc, crashPc, gate, waiting, host, hostOk, token,
-                   running, ready, intent, exitedRunning>>
+                   running, ready, intent, exitedRunning, startAttempt, retryStops, retryAttempt,
+                   staleRetryStart>>
 
 \* "退出程序" from the sidebar or tray, or a prepared update: stop the service, then exit.
 Quit ==
     /\ app = "up" /\ ~quitting
     /\ quitting' = TRUE /\ quitPc' = "awaiting"
     /\ CallStop("quit")
+    /\ retry' = "none" /\ retryStale' = FALSE
     /\ UNCHANGED <<desired, launches, app, busy, stopInProgress, stopRequests, failed, startPc,
-                   startManual, startStops, stopPc, crashPc, intent, exitedRunning>>
+                   startManual, startStops, stopPc, crashPc, intent, exitedRunning, startAttempt,
+                   retryStops, retryAttempt, staleRetryStart>>
 
 Down ==   \* the process is gone; nothing volatile survives
     /\ app' = "down" /\ busy' = FALSE /\ stopInProgress' = FALSE /\ quitting' = FALSE
@@ -250,12 +300,13 @@ Down ==   \* the process is gone; nothing volatile survives
     /\ quitPc' = "idle" /\ crashPc' = "idle" /\ gate' = None /\ waiting' = <<>>
     /\ host' = [u \in Users |-> "idle"] /\ hostOk' = FALSE /\ token' = None
     /\ running' = FALSE /\ ready' = FALSE
+    /\ startAttempt' = 0 /\ retry' = "none" /\ retryStops' = 0 /\ retryAttempt' = 0 /\ retryStale' = FALSE
 
 QuitContinue ==   \* tray and engine disposed, Application.Shutdown
     /\ quitPc = "awaiting" /\ host["quit"] = "done"
     /\ exitedRunning' = (exitedRunning \/ running)
     /\ Down
-    /\ UNCHANGED <<desired, launches, startManual, startStops, intent>>
+    /\ UNCHANGED <<desired, launches, startManual, startStops, intent, staleRetryStart>>
 
 \* RefreshAsync (2-second timer): the engine exited on its own; clean up its runtime directory.
 RefreshCleanup ==
@@ -263,14 +314,14 @@ RefreshCleanup ==
     /\ crashPc' = "awaiting"
     /\ CallStop("crash")
     /\ UNCHANGED <<desired, launches, app, busy, stopInProgress, quitting, stopRequests, failed,
-                   startPc, startManual, startStops, stopPc, quitPc, intent, exitedRunning>>
+                   startPc, startManual, startStops, stopPc, quitPc, intent, exitedRunning, RetryVars>>
 
 CrashContinue ==
     /\ crashPc = "awaiting" /\ host["crash"] = "done"
     /\ crashPc' = "idle" /\ host' = [host EXCEPT !["crash"] = "idle"]
     /\ UNCHANGED <<desired, launches, app, busy, stopInProgress, quitting, stopRequests, failed,
                    startPc, startManual, startStops, stopPc, quitPc, gate, waiting, hostOk, token,
-                   running, ready, intent, exitedRunning>>
+                   running, ready, intent, exitedRunning, RetryVars>>
 
 (***************************************************************************)
 (* Environment                                                             *)
@@ -281,13 +332,13 @@ EngineExits ==
     /\ app = "up" /\ running
     /\ running' = FALSE
     /\ UNCHANGED <<desired, launches, app, UiFields, gate, waiting, host, hostOk, token, ready, intent,
-                   exitedRunning>>
+                   exitedRunning, RetryVars>>
 
 \* Forced termination, logoff or shutdown. The Windows Job object ends the engine process with it.
 Kill ==
     /\ app = "up"
     /\ Down
-    /\ UNCHANGED <<desired, launches, startManual, startStops, intent, exitedRunning>>
+    /\ UNCHANGED <<desired, launches, startManual, startStops, intent, exitedRunning, staleRetryStart>>
 
 \* A launch: Initialize records an update's resume for settings without a remembered state, then
 \* starts automatically when asked to (--start-service), after an update of a running service, or
@@ -309,7 +360,8 @@ Launch ==
             /\ token' = IF auto THEN "live" ELSE None
             /\ running' = auto
             /\ gate' = IF auto THEN "start" ELSE None
-    /\ UNCHANGED <<intent, exitedRunning>>
+    /\ startAttempt' = 0 /\ retry' = "none" /\ retryStops' = 0 /\ retryAttempt' = 0 /\ retryStale' = FALSE
+    /\ UNCHANGED <<intent, exitedRunning, staleRetryStart>>
 
 Internal ==
     \/ HostStartResume \/ HostBooted \/ HostStartDisposed
@@ -317,7 +369,7 @@ Internal ==
     \/ StartContinue \/ StopContinue \/ QuitContinue \/ CrashContinue
 
 External ==
-    \/ ClickStart \/ SignalStart \/ CloseDialog \/ ClickStop \/ SwitchChannel \/ Quit \/ RefreshCleanup
+    \/ ClickStart \/ SignalStart \/ RetryFires \/ CloseDialog \/ ClickStop \/ SwitchChannel \/ Quit \/ RefreshCleanup
     \/ EngineExits \/ Kill \/ Launch
 
 Next == Internal \/ External
@@ -326,6 +378,7 @@ Fairness ==
     /\ WF_vars(HostStartResume) /\ WF_vars(HostBooted) /\ WF_vars(HostStartDisposed)
     /\ \A c \in Callers : WF_vars(HostStopResume(c)) /\ WF_vars(HostStopDisposed(c))
     /\ WF_vars(StartContinue) /\ WF_vars(StopContinue) /\ WF_vars(QuitContinue) /\ WF_vars(CrashContinue)
+    /\ WF_vars(RetryFires)   \* the Task.Delay timer elapses
 
 Spec == Init /\ [][Next]_vars /\ Fairness
 
@@ -361,9 +414,17 @@ QuitKeepsDesired == [][quitting /\ desired' # desired => intent' = "stop"]_vars
 OnlyDesignedWrites ==
     [][desired' # desired => (intent' = "stop" \/ (startPc = "awaiting" /\ startManual) \/ app = "down")]_vars
 
-\* Every stop, start and quit finishes.
+\* A stop or quit cancels a pending retry: no retry starts the service after either was requested.
+NoRetryAfterStop == ~staleRetryStart
+
+\* Only a failed automatic start schedules a retry, and at most MaxRetries follow one another.
+RetryOnlyAutomatic ==
+    [][retry = "none" /\ retry' = "pending" => ~startManual /\ startAttempt < MaxRetries]_vars
+
+\* Every stop, start and quit finishes, and a pending retry fires or is cancelled.
 StopFinishes == stopPc = "awaiting" ~> stopPc = "idle"
 StartFinishes == startPc = "awaiting" ~> startPc # "awaiting"
 QuitFinishes == quitting ~> app = "down"
+RetryFinishes == retry = "pending" ~> retry = "none"
 
 =============================================================================

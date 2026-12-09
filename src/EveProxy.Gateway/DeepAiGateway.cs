@@ -76,6 +76,7 @@ public sealed class DeepAiGateway : ILocalGateway
                         owned_by = Providers.DeepAi,
                         name = m.Tier == null ? m.Name : $"{m.Name}（{m.Tier}）",
                         tier = m.Tier,
+                        free = m.Cost.ToFlag(),
                         api = m.IsResponsesOnly ? "responses" : "chat",
                         context_window = m.ContextWindow,
                         max_output_tokens = m.MaxOutputTokens,

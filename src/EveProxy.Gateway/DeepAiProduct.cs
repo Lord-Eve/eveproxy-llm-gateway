@@ -230,7 +230,8 @@ public sealed record DeepAiModel(string Id, string Name, int? ContextWindow = nu
     string? Api = null, string? TheosPerRequest = null, bool SupportsReasoning = false, bool? SupportsImages = null, bool Premier = false)
 {
     public bool IsResponsesOnly => string.Equals(Api, "openai-responses", StringComparison.OrdinalIgnoreCase);
-    public bool IsFree => TheosPerRequest != null && decimal.TryParse(TheosPerRequest, NumberStyles.Float, CultureInfo.InvariantCulture, out decimal cost) && cost == 0;
+    public ModelCost Cost => ModelCosts.FromTheos(TheosPerRequest, Premier);
+    public bool IsFree => Cost == ModelCost.Free;
     public string? Tier => IsFree ? "免费" : !string.IsNullOrWhiteSpace(TheosPerRequest) ? $"{TheosPerRequest} Theos/次" : Premier ? "付费" : null;
 }
 

@@ -4,5 +4,6 @@
   <ProjectReference Include="../../src/EveProxy.Core/EveProxy.Core.csproj"/>
   <Compile Include="../../src/EveProxy/PrivateStorage.cs" Link="PrivateStorage.cs"/>
   <Compile Include="../../src/EveProxy/ProcessJob.cs" Link="ProcessJob.cs"/>
+  <Compile Include="../../src/EveProxy/StartupRegistration.cs" Link="StartupRegistration.cs"/>
  </ItemGroup>
 </Project>

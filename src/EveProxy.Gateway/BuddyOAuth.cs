@@ -103,7 +103,7 @@ public sealed class BuddyOAuth(HttpClient http, string provider)
     private async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellation)
     {
         try { return await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation); }
-        catch (HttpRequestException) { throw new UpstreamException(502, product.Name + "登录服务连接失败，请检查网络。"); }
+        catch (HttpRequestException ex) { throw new UpstreamException(502, product.Name + "登录服务连接失败，请检查网络。", inner: ex); }
     }
 
     private BuddyTokens ParseTokens(JsonElement data, Account? previous = null)

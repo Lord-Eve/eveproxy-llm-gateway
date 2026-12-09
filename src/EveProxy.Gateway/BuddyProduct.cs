@@ -77,7 +77,10 @@ public sealed record BuddyTokens(string AccessToken, string RefreshToken, long E
 
 // SupportsImages is null when the catalog does not say; only an explicit false blocks images locally.
 public sealed record BuddyModel(string Id, string Name, int? MaxInputTokens = null, int? MaxOutputTokens = null,
-    bool? SupportsImages = null, string[]? ReasoningEfforts = null, string? DefaultReasoningEffort = null, string? Tier = null);
+    bool? SupportsImages = null, string[]? ReasoningEfforts = null, string? DefaultReasoningEffort = null, string? Tier = null)
+{
+    public ModelCost Cost => ModelCosts.FromBuddyTier(Tier);
+}
 
 public sealed record BuddyBalance(decimal Credits, int ActivePackages, DateTimeOffset CheckedAt);
 

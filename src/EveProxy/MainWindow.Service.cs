@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using EveProxy.Core;
+using EveProxy.Gateway;
 
 namespace EveProxy;
 
@@ -12,8 +14,18 @@ public partial class MainWindow
 {
     private async void Start_Click(object sender, RoutedEventArgs e) => await StartServiceAsync(true);
 
-    private async Task StartServiceAsync(bool manual)
+    // Automatic starts (launch restore, logon start, --start-service) retry failures that a network or local
+    // proxy coming up later can cure: the Run key gives no start order, so Wi-Fi or Clash may be ready only after
+    // this program. Any newer start, a stop (the stop button reads "取消重试" while one waits), quitting or a
+    // channel switch cancels the pending retry.
+    private CancellationTokenSource? startRetry;
+    private string retryNote = "";
+
+    private void CancelStartRetry() { startRetry?.Cancel(); startRetry?.Dispose(); startRetry = null; retryNote = ""; }
+
+    private async Task StartServiceAsync(bool manual, int failedAttempts = 0)
     {
+        CancelStartRetry();
         poolStatus = null; startFailure = null;
         int stops = stopRequests;
         AccountEditorCard.Visibility = Visibility.Collapsed;
@@ -32,15 +44,36 @@ public partial class MainWindow
                 if (manual) Error(ex);
                 else
                 {
-                    // Runs once per launch without a dialog; the saved state stays for the next launch.
-                    startFailure = LogRedactor.Redact(ex.Message, settings, "");
-                    Tell("服务未能自动启动：" + startFailure);
-                    logs.Enqueue("服务未能自动启动：" + startFailure);
+                    // No dialog; the saved state stays for the next launch, and a network failure is retried a few times.
+                    TimeSpan? retry = GatewayHttp.IsTransientStartFailure(ex) ? ServiceLaunch.RetryDelay(failedAttempts) : null;
+                    startFailure = LogRedactor.Redact(ex.Message, settings, "") + (retry == null && failedAttempts > 0 ? $" 已自动重试 {failedAttempts} 次。" : "");
+                    string note = retry is TimeSpan wait ? $"{wait.TotalSeconds:0} 秒后自动重试（第 {failedAttempts + 1}/{ServiceLaunch.RetryDelays.Count} 次）。" : "";
+                    Tell("服务未能自动启动：" + startFailure + (note.Length > 0 ? " " + note : ""));
+                    logs.Enqueue("服务未能自动启动：" + startFailure + (note.Length > 0 ? " " + note : ""));
+                    if (retry is TimeSpan delay) { _ = RetryStartAsync(delay, failedAttempts + 1, stops); retryNote = note; }
                 }
             }
         }
         finally { busy = false; UpdateState(); }
         await RefreshAsync();
+    }
+
+    private async Task RetryStartAsync(TimeSpan delay, int failedAttempts, int stops)
+    {
+        var cancellation = new CancellationTokenSource();
+        startRetry = cancellation;
+        try { await Task.Delay(delay, cancellation.Token); }
+        catch (OperationCanceledException) { return; }
+        if (startRetry != cancellation) return;
+        startRetry = null; retryNote = ""; cancellation.Dispose();
+        // Every path that should cancel does; these guards also hold if one is ever missed.
+        if (quitting || stopInProgress || stops != stopRequests || engine.IsRunning || busy || updating || IsSigningIn)
+        {
+            if (!quitting) { logs.Enqueue("程序正在登录、更新或已有启动，已跳过这次自动重试。"); UpdateState(); }
+            return;
+        }
+        logs.Enqueue($"正在自动重试启动服务（第 {failedAttempts}/{ServiceLaunch.RetryDelays.Count} 次）。");
+        await StartServiceAsync(false, failedAttempts);
     }
 
     private void StartRequested()
@@ -63,7 +96,7 @@ public partial class MainWindow
     private async Task StopServiceAsync()
     {
         if (stopInProgress) return;
-        stopInProgress = true; stopRequests++; startFailure = null; SaveServiceDesired(false); testCancellation?.Cancel(); UpdateState();
+        stopInProgress = true; stopRequests++; startFailure = null; CancelStartRetry(); SaveServiceDesired(false); testCancellation?.Cancel(); UpdateState();
         try { await engine.StopAsync(); Tell("服务已停止。"); }
         catch (Exception ex) { if (!quitting) Error(ex); }
         finally { poolStatus = null; stopInProgress = false; UpdateState(); }
@@ -73,7 +106,7 @@ public partial class MainWindow
 
     private async void Probe_Click(object sender, RoutedEventArgs e)
     {
-        try { var models = await engine.ModelsAsync(); Tell("本地接口正常，可用模型：" + string.Join("、", models) + "。此检查未发送对话消息。"); }
+        try { var models = await engine.ModelsAsync(); Tell("本地接口正常，可用模型：" + string.Join("、", models.Select(m => m.Id)) + "。" + ModelCosts.Summary(models) + "此检查未发送对话消息。"); }
         catch (Exception ex) { Error(ex); }
     }
 

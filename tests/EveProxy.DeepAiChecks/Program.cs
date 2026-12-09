@@ -383,6 +383,8 @@ Check(fp1.Length == 64 && fp1 == fp2 && fp1.All(c => c is >= '0' and <= '9' or >
         var data = doc.RootElement.GetProperty("data");
         Check(data.GetArrayLength() == 3 && data[0].GetProperty("id").GetString() == "glm-5.3-flash" && data[0].GetProperty("tier").GetString() == "免费", "/v1/models must expose free tier metadata.");
         Check(data[2].GetProperty("id").GetString() == "gpt-6.2-astra" && data[2].GetProperty("api").GetString() == "responses" && data[2].GetProperty("tier").GetString() == "40 Theos/次", "/v1/models must expose responses api and paid tier.");
+        Check(data[0].GetProperty("free").ValueKind == JsonValueKind.True && data[1].GetProperty("free").ValueKind == JsonValueKind.True && data[2].GetProperty("free").ValueKind == JsonValueKind.False,
+            "/v1/models must flag zero-Theos models as free and priced models as not free.");
     }
 
     // POST /v1/chat/completions (non-streaming + reasoning normalization)
@@ -659,6 +661,8 @@ Check(fp1.Length == 64 && fp1 == fp2 && fp1.All(c => c is >= '0' and <= '9' or >
         var parsed = await new DeepAiClient(catalogHttp, new Account { Provider = Providers.DeepAi, Name = "Catalog", AccessToken = "fixture-deepai-key-0123456789" }, new DeepAiProduct("https://deepai-fixture.invalid"), fp1).FetchModelsAsync(CancellationToken.None);
         Check(parsed[0].SupportsImages == true && parsed[1].SupportsImages == false && parsed[2].SupportsImages == null, "Catalog input list must map to true/false, and a missing list to unknown (null).");
         Check(parsed[2].Tier == "付费" && parsed[3].Tier == null && parsed[1].Tier == "3 Theos/次", "premier without a price must show as paid; no price and no premier stays unknown.");
+        Check(parsed[0].Cost == ModelCost.Free && parsed[1].Cost == ModelCost.Paid && parsed[2].Cost == ModelCost.Paid && parsed[3].Cost == ModelCost.Unknown && !parsed[3].IsFree,
+            "Catalog cost must be free only for a zero price, paid for a price or premier, and unknown when the catalog says nothing.");
     }
 
     byte[] png = new byte[96 * 1024];

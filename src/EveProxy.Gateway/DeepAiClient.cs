@@ -27,7 +27,7 @@ public sealed class DeepAiClient(HttpClient http, Account account, DeepAiProduct
         string fingerprint = explicitFingerprint ?? await DeepAiMachine.DetectAsync(cancellation);
         using var request = create(fingerprint);
         try { return await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation); }
-        catch (HttpRequestException) { throw new UpstreamException(502, "DeepAI Code 上游连接失败，请检查网络。"); }
+        catch (HttpRequestException ex) { throw new UpstreamException(502, "DeepAI Code 上游连接失败，请检查网络。", inner: ex); }
     }
 
     private byte[] Payload(JsonObject body, bool report = true)

@@ -136,7 +136,13 @@ using var api = new HttpClient(new HttpClientHandler { UseProxy = false }) { Bas
 using (var denied = await api.GetAsync("models")) Check(denied.StatusCode == HttpStatusCode.Unauthorized, "Grok local endpoints must require the local API key.");
 api.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", settings.ApiKey);
 using (var request = new HttpRequestMessage(HttpMethod.Get, "models")) { request.Headers.Add("Origin", "https://untrusted.example"); using var denied = await api.SendAsync(request); Check(denied.StatusCode == HttpStatusCode.Forbidden, "Grok local API must reject browser origins."); }
-using (var models = await api.GetAsync("models")) Check(models.IsSuccessStatusCode && (await models.Content.ReadAsStringAsync()).Contains("grok-build"), "Preset model listing must work without invoking the upstream model.");
+using (var models = await api.GetAsync("models"))
+{
+    string listed = await models.Content.ReadAsStringAsync();
+    Check(models.IsSuccessStatusCode && listed.Contains("grok-build"), "Preset model listing must work without invoking the upstream model.");
+    var data = JsonNode.Parse(listed)!["data"]!.AsArray();
+    Check(data.Count > 0 && data.All(m => m!.AsObject().TryGetPropertyValue("free", out var free) && free == null), "Grok preset models must be listed with an unknown cost (null), since access depends on the xAI subscription.");
+}
 using (var admin = await api.GetAsync("../admin/api/status")) Check(admin.StatusCode == HttpStatusCode.NotFound, "Grok admin state must not be exposed through the public API.");
 async Task<HttpResponseMessage> Send(JsonObject json, string path = "chat/completions") => await api.PostAsync(path, new StringContent(json.ToJsonString(), Encoding.UTF8, "application/json"));
 JsonObject firstMessage;

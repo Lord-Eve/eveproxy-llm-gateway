@@ -82,7 +82,7 @@ public sealed class QingyanGateway : ILocalGateway
             if (!await GatewayHost.CheckLocalAccessAsync(context, settings.ApiKey, ready, "清言登录态正在校验，请稍候。", "qingyan_error", cancellation.Token)) return;
             if (context.Request.Method == "GET" && context.Request.Path == "/v1/models")
             {
-                await context.Response.WriteAsJsonAsync(new { @object = "list", data = new[] { new { id = "qingyan-default", @object = "model", owned_by = "qingyan-web" } } }, cancellation.Token); return;
+                await context.Response.WriteAsJsonAsync(new { @object = "list", data = new[] { new { id = "qingyan-default", @object = "model", owned_by = "qingyan-web", free = ModelCosts.ForChannel(Providers.Qingyan).ToFlag() } } }, cancellation.Token); return;
             }
             if (context.Request.Method != "POST" || context.Request.Path != "/v1/chat/completions") { await ErrorAsync(context, 404, "不支持的接口。", cancellation.Token); return; }
             using var body = await JsonDocument.ParseAsync(context.Request.Body, cancellationToken: cancellation.Token);
