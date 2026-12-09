@@ -85,7 +85,7 @@ def architecture : Architecture := [
     windowsOnly := true, usesUi := false, hostsHttp := false,
     packages := [],
     references := ["EveProxy.Core"],
-    linkedSources := ["src/EveProxy/PrivateStorage.cs", "src/EveProxy/ProcessJob.cs"],
+    linkedSources := ["src/EveProxy/PrivateStorage.cs", "src/EveProxy/ProcessJob.cs", "src/EveProxy/StartupRegistration.cs"],
     version := none }
 ]
 

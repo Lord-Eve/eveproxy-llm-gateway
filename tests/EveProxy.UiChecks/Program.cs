@@ -528,6 +528,10 @@ internal static class Program
         Check(hidePaid.IsChecked != true && catalogBox.Items.Cast<string>().SequenceEqual(new[] { "glm-5.3-flash", "gpt-6.2-astra", "plain" }) && catalogBox.Text == "glm-5.3-flash",
             "With the paid filter off, the cached catalog must list every model and keep the saved model.");
         Check(System.Windows.Automation.AutomationProperties.GetName(hidePaid) == "隐藏付费模型", "The paid filter switch must keep its accessible name.");
+        var autoStart = (CheckBox)window.FindName("AutoStartBox");
+        Check(System.Windows.Automation.AutomationProperties.GetName(autoStart) == "开机自动启动" && !autoStart.IsEnabled && autoStart.IsChecked != true
+            && ((TextBlock)window.FindName("AutoStartStatus")).Text.Contains("EveProxy.exe", StringComparison.Ordinal),
+            "A process other than the installed EveProxy.exe must not offer logon start, so checks never touch the real startup list.");
         hidePaid.IsChecked = true;
         Check(catalogBox.Items.Cast<string>().SequenceEqual(new[] { "glm-5.3-flash", "plain" }) && catalogBox.Text == "glm-5.3-flash",
             "Hiding paid models must drop only models marked paid, keep unstated ones listed and keep the typed model.");

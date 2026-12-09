@@ -915,6 +915,16 @@
 
                           <Border Style="{StaticResource EpRow}">
                             <DockPanel>
+                              <CheckBox x:Name="AutoStartBox" AutomationProperties.Name="开机自动启动" Style="{StaticResource EpSwitch}" DockPanel.Dock="Right" VerticalAlignment="Center" Click="AutoStart_Click" />
+                              <StackPanel Margin="0,0,16,0">
+                                <TextBlock Text="开机自动启动" Style="{StaticResource EpTextBody}" />
+                                <TextBlock x:Name="AutoStartStatus" Text="正在读取开机启动项…" Style="{StaticResource EpTextNote}" Margin="0,2,0,0" TextWrapping="Wrap" />
+                              </StackPanel>
+                            </DockPanel>
+                          </Border>
+
+                          <Border Style="{StaticResource EpRow}">
+                            <DockPanel>
                               <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                                 <Button x:Name="CopyCliButton" Content="复制参数" Style="{StaticResource EpSecondaryBtn}" Click="CopyCli_Click" Margin="0,0,6,0" />
                                 <Button Content="打开数据目录" Style="{StaticResource EpSecondaryBtn}" Click="OpenData_Click" Margin="0,0,6,0" />

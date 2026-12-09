@@ -85,6 +85,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         });
         engine.BuddyTokensChanged += (id, tokens) => Dispatcher.Invoke(() => SaveBuddyTokens(settings.Provider, id, tokens));
         Loaded += (_, _) => { NameCaptionButtons(); Initialize(); };
+        // The startup list can change outside the program (Task Manager, Settings, another copy), so it is re-read on return.
+        RefreshStartupState();
+        Activated += (_, _) => RefreshStartupState();
         timer.Tick += async (_, _) => await RefreshAsync();
     }
 

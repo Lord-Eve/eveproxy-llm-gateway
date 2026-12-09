@@ -20,6 +20,17 @@ internal static class PrivateStorage
     private static string? Explicit => Environment.GetEnvironmentVariable("EVEPROXY_DATA_DIR") ?? Environment.GetEnvironmentVariable("DEEPSEEK_DESKTOP_DATA_DIR");
     // Until the move succeeds (a file may still be open, or an update restart is in progress), the legacy folder stays in use.
     public static string Root => Path.GetFullPath(Explicit ?? (!Directory.Exists(DefaultRoot) && Directory.Exists(LegacyRoot) ? LegacyRoot : DefaultRoot));
+    // The legacy folder is the same default data before and after its one-time move, and an older build uses it.
+    // Anything else is an isolated data directory (EVEPROXY_DATA_DIR), a separate instance with its own scope.
+    public static bool UsesDefaultRoot
+    {
+        get
+        {
+            static string Normalize(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)).ToUpperInvariant();
+            string root = Normalize(Root);
+            return root == Normalize(DefaultRoot) || root == Normalize(LegacyRoot);
+        }
+    }
 
     // Called by the single running instance before anything reads or creates the data directory. Never during an
     // update restart: the update session and its running updater live under the legacy folder until that update completes.

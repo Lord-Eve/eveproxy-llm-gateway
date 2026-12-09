@@ -31,7 +31,7 @@ EveProxy 桌面壳层 (WPF / .NET 10 / WPF-UI)
 ## 回归检查边界
 
 - `tests/EveProxy.Checks`：设置序列化、TOML 转义、JWT、脱敏与更新校验逻辑。
-- `tests/EveProxy.WindowsChecks`：Windows DPAPI 往返、私有目录 ACL、损坏配置保护与 Job Object 联动退出。
+- `tests/EveProxy.WindowsChecks`：Windows DPAPI 往返、私有目录 ACL、损坏配置保护、Job Object 联动退出，以及在临时注册表键下读写开机启动项（不接触真实启动列表）。
 - `tests/engine_contract.py`：启动真实的固定版本 `ds-free-api` 连接本地模拟上游，验证接口契约（不使用真实账号）。
 - `tests/EveProxy.GatewayChecks` / `GrokChecks` / `BuddyChecks` / `DeepAiChecks`：各 C# 通道的本地回环鉴权、OAuth PKCE、流式转换与函数工具闭环（全部连接模拟上游）。
 - `tests/EveProxy.UiChecks`：WPF 视觉树布局、双主题资源绑定、剪贴板占用重试与状态机约束。

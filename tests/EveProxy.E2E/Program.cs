@@ -159,6 +159,8 @@ internal static class Scenarios
 
         // Invalid settings are explained and not applied; valid ones update the endpoint at once.
         Harness.Select(h.Get(window, "NavSettings"));
+        // A run on an isolated data directory must never register itself in the user's startup list.
+        h.Check(!h.Get(window, "AutoStartBox").IsEnabled && h.TextOf(window, "AutoStartStatus").Contains("EVEPROXY_DATA_DIR"), "Logon start must be unavailable on an isolated data directory.");
         Harness.SetValue(h.Get(window, "PortBox"), "80");
         var save = h.Named(window, "保存设置", ControlType.Button);
         Harness.Invoke(save);

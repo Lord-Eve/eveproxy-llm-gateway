@@ -102,6 +102,45 @@ try
         Environment.SetEnvironmentVariable("DEEPSEEK_DESKTOP_DATA_DIR", null);
         Environment.SetEnvironmentVariable("EVEPROXY_DATA_DIR", root);
     }
+    Check(!PrivateStorage.UsesDefaultRoot, "An isolated data directory must not count as the default one, so it never registers a logon start.");
+
+    // Logon start against a throwaway HKCU key: the user's real Run list is never read or written here.
+    string scratch = @"Software\EveProxy-checks-" + Guid.NewGuid().ToString("N");
+    try
+    {
+        var startup = new StartupRegistration(Microsoft.Win32.Registry.CurrentUser, scratch + @"\Run", scratch + @"\StartupApproved\Run", StartupEntry.ValueName);
+        string exe = Path.Combine(root, "带 空格", "EveProxy.exe");
+        Directory.CreateDirectory(Path.GetDirectoryName(exe)!); File.WriteAllBytes(exe, []);
+        Check(startup.Read(exe).State == StartupState.Off, "A missing Run key must read as off.");
+        startup.Disable();
+        Check(startup.Read(exe).State == StartupState.Off, "Turning off an entry that does not exist must succeed.");
+        startup.Enable(exe);
+        using (var run = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(scratch + @"\Run")!)
+            Check(run.GetValueKind(StartupEntry.ValueName) == Microsoft.Win32.RegistryValueKind.String && (string)run.GetValue(StartupEntry.ValueName)! == StartupEntry.Command(exe) && run.GetValueNames().Length == 1,
+                "Enabling must write one quoted REG_SZ command under our own value name only.");
+        Check(startup.Read(exe).State == StartupState.On, "An entry for this copy must read as on.");
+        using (var approved = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(scratch + @"\StartupApproved\Run"))
+        {
+            approved.SetValue(StartupEntry.ValueName, new byte[] { 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, Microsoft.Win32.RegistryValueKind.Binary);
+            approved.SetValue("Other App", new byte[] { 3, 0 }, Microsoft.Win32.RegistryValueKind.Binary);
+        }
+        Check(startup.Read(exe).State == StartupState.DisabledBySystem, "An entry disabled in Task Manager must not read as on.");
+        startup.Enable(exe);
+        using (var approved = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(scratch + @"\StartupApproved\Run")!)
+            Check(approved.GetValue(StartupEntry.ValueName) == null && approved.GetValue("Other App") != null, "Enabling again must clear only our own disable flag.");
+        Check(startup.Read(exe).State == StartupState.On, "After re-enabling, the entry must read as on.");
+        string secondCopy = Path.Combine(root, "moved", "EveProxy.exe");
+        var other = startup.Read(secondCopy);
+        Check(other is { State: StartupState.OtherLocation, OtherExists: true } && StartupEntry.SamePath(other.OtherExecutable, exe), "Another copy must see the entry as pointing to the first copy.");
+        File.Delete(exe);
+        Check(startup.Read(secondCopy) is { State: StartupState.OtherLocation, OtherExists: false }, "An entry whose program is gone must say so.");
+        using (var run = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(scratch + @"\Run", true)!) run.SetValue("Other App", "\"C:\\Other\\other.exe\"");
+        startup.Disable();
+        using (var run = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(scratch + @"\Run")!)
+            Check(run.GetValue(StartupEntry.ValueName) == null && run.GetValue("Other App") != null, "Disabling must remove only our own value.");
+        Check(startup.Read(secondCopy).State == StartupState.Off, "After disabling, every copy must read the entry as off.");
+    }
+    finally { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(scratch, false); }
     Console.WriteLine($"PASS: {checks} native Windows checks");
 }
 finally

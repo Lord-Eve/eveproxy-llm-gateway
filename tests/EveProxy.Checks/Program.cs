@@ -639,6 +639,28 @@ Check(ModelCosts.Summary(new[] { new ModelEntry("p", ModelCost.Paid), new ModelE
     "A list that marks some models paid and none free must not claim zero free models.");
 Check(ModelCosts.Summary(new[] { new ModelEntry("p", ModelCost.Paid) }) == "免费 0 个，付费 1 个。", "An all-paid list may say there is no free model.");
 Check(ModelCosts.Label(ModelCost.Free) == "免费" && ModelCosts.Label(ModelCost.Paid) == "付费" && ModelCosts.Label(ModelCost.Unknown) == "未标明", "Labels must read as free, paid and unstated.");
+
+// Logon start: the Run command, parsing an existing entry, and the state the switch shows.
+const string startupExe = @"C:\Program Files\EveProxy\EveProxy.exe";
+Check(StartupEntry.Command(startupExe) == "\"C:\\Program Files\\EveProxy\\EveProxy.exe\" --tray", "The Run command must quote the path and start in the tray.");
+Check(StartupEntry.Command(@"\\server\share\EveProxy.exe").StartsWith("\"\\\\server", StringComparison.Ordinal), "A UNC path must be accepted.");
+foreach (string bad in new[] { "", "EveProxy.exe", @"relative\EveProxy.exe", @"C:\EveProxy.bat", "C:\\Eve\"Proxy.exe", "C:\\Eve\nProxy.exe" })
+    Invalid(() => StartupEntry.Command(bad), $"A startup entry must not be written for {bad.Replace("\n", "\\n")}.");
+Check(StartupEntry.ExecutableOf("\"C:\\A B\\EveProxy.exe\" --tray") == @"C:\A B\EveProxy.exe", "A quoted command must yield its quoted path.");
+Check(StartupEntry.ExecutableOf(@"C:\A B\EveProxy.exe --tray") == @"C:\A B\EveProxy.exe" && StartupEntry.ExecutableOf(@"C:\Tools\a.exe.bak\EveProxy.exe") == @"C:\Tools\a.exe.bak\EveProxy.exe",
+    "An unquoted command must end at the first .exe followed by a space or the end.");
+Check(StartupEntry.ExecutableOf("") == null && StartupEntry.ExecutableOf("\"unterminated") == null && StartupEntry.ExecutableOf("notepad") == null, "Unreadable commands must yield no path.");
+Check(StartupEntry.SamePath(@"c:/program files/eveproxy/EVEPROXY.EXE", startupExe) && !StartupEntry.SamePath(@"D:\EveProxy\EveProxy.exe", startupExe), "Paths must compare case-insensitively with either separator.");
+Check(!StartupEntry.DisabledBySystem(null) && !StartupEntry.DisabledBySystem([]) && !StartupEntry.DisabledBySystem([2, 0, 0]) && !StartupEntry.DisabledBySystem([6]), "Even StartupApproved flags or no flag must leave the entry enabled.");
+Check(StartupEntry.DisabledBySystem([3, 0, 0]) && StartupEntry.DisabledBySystem([7]), "Odd StartupApproved flags must count as disabled by the user.");
+Check(StartupEntry.Evaluate(null, null, startupExe).State == StartupState.Off, "No Run value must read as off.");
+Check(StartupEntry.Evaluate(StartupEntry.Command(startupExe), [2, 0], startupExe).State == StartupState.On, "Our own entry for this copy must read as on.");
+Check(StartupEntry.Evaluate(StartupEntry.Command(startupExe), [3, 0], startupExe).State == StartupState.DisabledBySystem, "An entry disabled in Task Manager must not read as on.");
+var elsewhere = StartupEntry.Evaluate("\"D:\\Old\\EveProxy.exe\" --tray", null, startupExe, _ => false);
+Check(elsewhere is { State: StartupState.OtherLocation, OtherExecutable: @"D:\Old\EveProxy.exe", OtherExists: false } && StartupEntry.Describe(elsewhere).Contains("文件不存在", StringComparison.Ordinal),
+    "An entry for a moved or other copy must read as pointing elsewhere and say when that file is gone.");
+Check(StartupEntry.Evaluate("garbage", null, startupExe).OtherExecutable == "garbage", "An unreadable value under our name must be shown as is, not as on.");
+Check(new[] { StartupState.Off, StartupState.On, StartupState.DisabledBySystem }.All(s => StartupEntry.Describe(new StartupStatus(s)).Length > 0), "Every startup state must have a description.");
 Console.WriteLine($"PASS: {assertions} core checks");
 
 
