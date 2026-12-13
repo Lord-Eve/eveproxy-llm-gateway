@@ -43,6 +43,92 @@ public partial class MainWindow
         // The silk moves under 2 px a second, so 5 frames a second are plenty and keep its whole-window redraws rare.
         foreach (var (spot, duration) in new[] { (SilkA, "Dur.SilkA"), (SilkB, "Dur.SilkB") })
             Motion.Register(Drift(spot, Token<Duration>(duration)), spot, frameRate: 5).Play();
+        InitializeBezel();
+    }
+
+    // --- Bezel (v3 §5.1) -------------------------------------------------------------------------------------
+
+    // Centre of the orb in the core card's canvas.
+    private static readonly Point OrbCentre = new(90, 100);
+    // The bezel numerals keep this far from the orb's centre: 00 stands on it above, 30 hangs from it below.
+    private const double NumeralReach = 84;
+
+    // Ticks lit by the start sweep; animated 0 → 60 once per start, every change redraws the sweep ring.
+    private static readonly DependencyProperty SweepTicksProperty = DependencyProperty.Register("SweepTicks", typeof(int), typeof(MainWindow),
+        new PropertyMetadata(0, (d, e) => ((MainWindow)d).LightSweep((int)e.NewValue)));
+    private bool sweepLit, sweeping;
+    private int sweepRun;
+
+    private void InitializeBezel()
+    {
+        Bezel.Engrave(BezelTicks, Bezel.Ticks, Bezel.TickWidth);
+        Bezel.Engrave(BezelMajor, Bezel.MajorTicks, Bezel.MajorWidth);
+        Bezel.Engrave(BezelSweep, Bezel.Ticks, Bezel.TickWidth, lit: 0);
+        var label = BezelLabelTop;
+        var probe = new FormattedText(label.Text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, new Typeface(label.FontFamily, label.FontStyle, label.FontWeight, label.FontStretch),
+            label.FontSize, Brushes.Black, null, TextOptions.GetTextFormattingMode(label), VisualTreeHelper.GetDpi(label).PixelsPerDip);
+        Canvas.SetTop(BezelLabelTop, OrbCentre.Y - NumeralReach - probe.Baseline);
+        Canvas.SetTop(BezelLabelBottom, OrbCentre.Y + NumeralReach);
+    }
+
+    private void LightSweep(int lit) => Bezel.Light(BezelSweep, Bezel.Ticks, Bezel.TickWidth, lit);
+
+    // 0 → 60 ticks in 800 ms. Ease.Standard rather than the work order's Ease.Enter (changed by the user on 2026-12-13):
+    // Ease.Enter lit about 60% of the ticks in the first 80 ms, so the sweep read as a flash; Ease.Standard lights about 16%
+    // by then and 88% by 400 ms, so the hand going round can be seen.
+    private Int32Animation SweepAnimation() =>
+        new(0, Bezel.Ticks, Token<Duration>("Dur.Reveal")) { EasingFunction = Token<IEasingFunction>("EaseFn.Standard") };
+
+    // The ticks dim or light with the state; the sweep lights them clockwise once when a start begins (800 ms, Ease.Standard),
+    // then rests at half strength, and fades with the ticks when the service stops.
+    private void ApplyBezel(ServiceVisual visual, bool animate)
+    {
+        var look = ArmillaryLook.Of(visual);
+        Fade(BezelTicks, look.Ticks, animate);
+        Fade(BezelMajor, look.Ticks, animate);
+        BezelTicks.SetResourceReference(Shape.StrokeProperty, look.TickBrush);
+        BezelMajor.SetResourceReference(Shape.StrokeProperty, look.MajorBrush);
+        if (look.Sweep <= 0)
+        {
+            sweepLit = sweeping = false;
+            sweepRun++;
+            // Keep the ticks lit so far while the ring fades out.
+            int lit = (int)GetValue(SweepTicksProperty);
+            BeginAnimation(SweepTicksProperty, null);
+            SetValue(SweepTicksProperty, lit);
+            Fade(BezelSweep, 0, animate);
+            return;
+        }
+        if (sweepLit)
+        {
+            // Starting → running: a sweep still under way settles when it ends.
+            if (!sweeping) Fade(BezelSweep, look.Sweep, animate);
+            return;
+        }
+        sweepLit = true;
+        int run = ++sweepRun;
+        if (!animate)
+        {
+            BeginAnimation(SweepTicksProperty, null);
+            SetValue(SweepTicksProperty, Bezel.Ticks);
+            Fade(BezelSweep, look.Sweep, false);
+            return;
+        }
+        sweeping = true;
+        BezelSweep.BeginAnimation(OpacityProperty, null);
+        BezelSweep.Opacity = 1;
+        SetValue(SweepTicksProperty, 0);
+        var sweep = SweepAnimation();
+        Timeline.SetDesiredFrameRate(sweep, MotionHost.FrameRate);
+        sweep.Completed += (_, _) =>
+        {
+            if (run != sweepRun) return;
+            sweeping = false;
+            BeginAnimation(SweepTicksProperty, null);
+            SetValue(SweepTicksProperty, Bezel.Ticks);
+            Fade(BezelSweep, ArmillaryLook.Of(ServiceState).Sweep, Motion.IsActive);
+        };
+        BeginAnimation(SweepTicksProperty, sweep);
     }
 
     // Prototype fuDrift: translate (0,0)→(36,-22) and rotate 0→4°, eased, alternating forever. The token is the whole
@@ -115,6 +201,7 @@ public partial class MainWindow
         if (look.Spin) spinLoop!.Play(); else spinLoop!.Stop();
         if (look.SpinFast) spinFastLoop!.Play(); else spinFastLoop!.Stop();
         if (look.Shake && animate) Shake();
+        ApplyBezel(visual, animate);
         if (visual != ServiceVisual.Running) EndOrbPress();
     }
 

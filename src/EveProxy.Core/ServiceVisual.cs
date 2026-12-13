@@ -47,6 +47,19 @@ public sealed record CoreLook(
     };
 }
 
+// The armillary decoration round the orb (v3 §6): tick opacity and brushes, and the opacity the start sweep rests at
+// once it has lit the bezel (0: the sweep is not shown). The sweep plays once when a start begins.
+public sealed record ArmillaryLook(double Ticks, string TickBrush, string MajorBrush, double Sweep)
+{
+    public static ArmillaryLook Of(ServiceVisual visual) => visual switch
+    {
+        ServiceVisual.Starting => new(0.35, "EpTick", "EpTickMajor", 0.5),
+        ServiceVisual.Running => new(0.6, "EpTick", "EpTickMajor", 0.5),
+        ServiceVisual.Error => new(0.5, "EpErrDot", "EpErrDot", 0),
+        _ => new(0.35, "EpTick", "EpTickMajor", 0)
+    };
+}
+
 // Request, success and failure bars under the counters: the request bar is full once anything was requested,
 // the others show their share of all requests and never less than 2% (§5.2).
 public static class CountBars
