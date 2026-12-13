@@ -214,26 +214,15 @@ public partial class MainWindow
         }
     }
 
-    // A request dot and its glow take the pulse colour (rose for a failure); the tail fades from that colour at 60% to
-    // nothing. Tail brushes are made once per colour and frozen.
+    // A request dot and its glow take the pulse colour (rose for a failure), and the tail its theme's fading version of
+    // it. All three follow the theme through resources, so a switch while a batch climbs leaves no old colour behind.
     private void PaintPulse(Grid dot, bool failed)
     {
         string key = failed ? "EpPulseFail" : "EpPulse";
         ((Shape)dot.Children[0]).SetResourceReference(Shape.FillProperty, key);
         ((Shape)dot.Children[1]).SetResourceReference(Shape.FillProperty, key);
-        var color = ((SolidColorBrush)FindResource(key)).Color;
-        if (!cometTails.TryGetValue(color, out var tail))
-        {
-            var head = Color.FromArgb((byte)Math.Round(color.A * 0.6), color.R, color.G, color.B);
-            tail = new LinearGradientBrush(head, Color.FromArgb(0, color.R, color.G, color.B), 90);
-            tail.Freeze();
-            cometTails[color] = tail;
-        }
-        ((Shape)dot.Children[2]).Fill = tail;
+        ((Shape)dot.Children[2]).SetResourceReference(Shape.FillProperty, key + "Tail");
     }
-
-    private readonly Dictionary<Color, LinearGradientBrush> cometTails = new();
-
     // --- Reordering -------------------------------------------------------------------------------------------
 
     // Saves the channel at its new place; the list, numbers and detail tag are rebuilt from the saved order.

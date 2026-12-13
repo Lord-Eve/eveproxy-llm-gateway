@@ -60,9 +60,21 @@ public partial class MainWindow
         }
         StarLayer.SizeChanged += (_, _) => PlaceStars();
         StageViewport.SizeChanged += (_, _) => PlaceStars();
+        SyncStarCache();
+        Loaded += (_, _) => SyncStarCache();
+        DpiChanged += (_, _) => SyncStarCache();
         // Like the silk, the stars belong to the whole window: they keep twinkling on every page.
         twinkleLoop = Motion.Register(board, StarLayer, frameRate: 5);
         twinkleLoop.Play();
+    }
+
+    // A bitmap cache rasterises at 96 DPI unless told otherwise (RenderAtScale 1): at 150% or 200% the small stars and
+    // 0.8 px lines would be stretched and blurred beside the sharp twinkling stars. Keep it at the monitor's scale.
+    private void SyncStarCache()
+    {
+        if (StarFieldStill.CacheMode is not BitmapCache cache) return;
+        double scale = VisualTreeHelper.GetDpi(StarFieldStill).DpiScaleX;
+        if (cache.RenderAtScale != scale) cache.RenderAtScale = scale;
     }
 
     internal static Point StarCentre(Star star, Size size, double stageGap) =>

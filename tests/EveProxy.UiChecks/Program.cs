@@ -334,6 +334,19 @@ internal static class Program
                     && sky.Length is >= 36 and <= 44 && sky.All(s => s.Width is >= 1.6 and <= 2.4 && s.Fill == Application.Current.Resources["EpStar"]) && twinkling.Children.Count == 5
                     && lines.Length == 3 && lines.All(l => l.Points.Count is 3 or 4 && l.StrokeThickness == 0.8 && l.Stroke == Application.Current.Resources["EpConstellation"]) && still.CacheMode is BitmapCache,
                     "The starfield must hold about forty small stars, three constellation lines and five twinkling stars, cached where still and never hit-tested.");
+                {
+                    // The still stars' bitmap cache follows the monitor's scale, so at 150% / 200% they stay as sharp as the twinkling ones.
+                    var cache = (BitmapCache)still.CacheMode;
+                    var sync = typeof(MainWindow).GetMethod("SyncStarCache", flags)!;
+                    var dpiBefore = VisualTreeHelper.GetDpi(root);
+                    bool atStart = cache.RenderAtScale == VisualTreeHelper.GetDpi(still).DpiScaleX;
+                    VisualTreeHelper.SetRootDpi(root, new DpiScale(2, 2));
+                    sync.Invoke(window, null);
+                    double at200 = cache.RenderAtScale;
+                    VisualTreeHelper.SetRootDpi(root, dpiBefore);
+                    sync.Invoke(window, null);
+                    Check(atStart && at200 == 2 && cache.RenderAtScale == dpiBefore.DpiScaleX, "The star cache must rasterise at the monitor's scale and follow a DPI change.");
+                }
                 var board = (System.Windows.Media.Animation.Storyboard)typeof(MotionLoop).GetField("storyboard", flags)!.GetValue(twinkle[0])!;
                 var twinkles = board.Children.Cast<System.Windows.Media.Animation.DoubleAnimation>().ToArray();
                 Check(twinkles.Length == 5 && twinkles.All(a => a.From == 0.25 && a.To == 0.9 && a.Duration.TimeSpan.TotalSeconds * 2 == 4 && a.AutoReverse)
@@ -1232,6 +1245,14 @@ internal static class Program
                     && TailOf(0).GradientStops[0].Color == Faded(pulseColor, 0.6) && TailOf(0).GradientStops[1].Color.A == 0 && TailOf(0).EndPoint.Y > TailOf(0).StartPoint.Y && TailOf(0).IsFrozen
                     && TailOf(5).GradientStops[0].Color == Faded(failColor, 0.6),
                     "Request dots must trail a 14 px comet tail fading downwards from their colour, rose for a failure.");
+                // A theme switch while dots climb recolours their tails with them: no old colour left behind.
+                typeof(MainWindow).GetMethod("ToggleTheme_Click", flags)!.Invoke(window, new object[] { window, new RoutedEventArgs() });
+                var otherPulse = ((SolidColorBrush)Application.Current.Resources["EpPulse"]!).Color;
+                var otherFail = ((SolidColorBrush)Application.Current.Resources["EpPulseFail"]!).Color;
+                bool tailsFollow = otherPulse != pulseColor && TailOf(0).GradientStops[0].Color == Faded(otherPulse, 0.6) && TailOf(5).GradientStops[0].Color == Faded(otherFail, 0.6)
+                    && ((SolidColorBrush)((System.Windows.Shapes.Shape)dots[0].Children[1]).Fill).Color == otherPulse;
+                typeof(MainWindow).GetMethod("ToggleTheme_Click", flags)!.Invoke(window, new object[] { window, new RoutedEventArgs() });
+                Check(tailsFollow && TailOf(0).GradientStops[0].Color == Faded(pulseColor, 0.6), "Comet tails must change colour with the theme, together with their dots.");
                 // The next poll comes while the last dots still climb: it takes fresh dots and leaves those alone.
                 typeof(MainWindow).GetMethod("RequestPulse", flags)!.Invoke(window, new object[] { 2, 1 });
                 Check(dots.Length == 12 && dots.Count(d => d.HasAnimatedProperties) == 8 && DotColor(5) == failColor && DotColor(6) == pulseColor && DotColor(7) == failColor,
