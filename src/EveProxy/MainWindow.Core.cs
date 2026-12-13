@@ -73,7 +73,13 @@ public partial class MainWindow
 
     private void LightSweep(int lit) => Bezel.Light(BezelSweep, Bezel.Ticks, Bezel.TickWidth, lit);
 
-    // The ticks dim or light with the state; the sweep lights them clockwise once when a start begins (800 ms, Ease.Enter),
+    // 0 → 60 ticks in 800 ms. Ease.Standard rather than the work order's Ease.Enter (changed by the user on 2026-12-13):
+    // Ease.Enter lit about 60% of the ticks in the first 80 ms, so the sweep read as a flash; Ease.Standard lights about 16%
+    // by then and 88% by 400 ms, so the hand going round can be seen.
+    private Int32Animation SweepAnimation() =>
+        new(0, Bezel.Ticks, Token<Duration>("Dur.Reveal")) { EasingFunction = Token<IEasingFunction>("EaseFn.Standard") };
+
+    // The ticks dim or light with the state; the sweep lights them clockwise once when a start begins (800 ms, Ease.Standard),
     // then rests at half strength, and fades with the ticks when the service stops.
     private void ApplyBezel(ServiceVisual visual, bool animate)
     {
@@ -112,7 +118,7 @@ public partial class MainWindow
         BezelSweep.BeginAnimation(OpacityProperty, null);
         BezelSweep.Opacity = 1;
         SetValue(SweepTicksProperty, 0);
-        var sweep = new Int32Animation(0, Bezel.Ticks, Token<Duration>("Dur.Reveal")) { EasingFunction = Token<IEasingFunction>("EaseFn.Enter") };
+        var sweep = SweepAnimation();
         Timeline.SetDesiredFrameRate(sweep, MotionHost.FrameRate);
         sweep.Completed += (_, _) =>
         {
