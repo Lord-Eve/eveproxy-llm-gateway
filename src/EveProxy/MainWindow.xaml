@@ -245,6 +245,16 @@
                         <Canvas Width="180" HorizontalAlignment="Left">
                           <Ellipse x:Name="CoreHalo" Canvas.Left="5" Canvas.Top="15" Width="170" Height="170" Fill="{DynamicResource EpOrbHalo}" Opacity="0" IsHitTestVisible="False" />
                           <Ellipse x:Name="CoreHaloFault" Canvas.Left="5" Canvas.Top="15" Width="170" Height="170" Fill="{DynamicResource EpOrbHaloFault}" Opacity="0" IsHitTestVisible="False" />
+                          <!-- Bezel (v3 §5.1): 60 fine and 4 major ticks whose centre lines lie on a circle of radius 78 round the
+                               orb; WPF strokes inside the bounds, so (162 − 6) / 2 = (166 − 10) / 2 = 78. Bezel.Engrave sets the
+                               dashes from the circle's length and turns the first tick to the top. The sweep lights the ticks once
+                               per start. -->
+                          <Ellipse x:Name="BezelTicks" Canvas.Left="9" Canvas.Top="19" Width="162" Height="162" Stroke="{DynamicResource EpTick}" StrokeThickness="6" Opacity="0.35" IsHitTestVisible="False" />
+                          <Ellipse x:Name="BezelMajor" Canvas.Left="7" Canvas.Top="17" Width="166" Height="166" Stroke="{DynamicResource EpTickMajor}" StrokeThickness="10" Opacity="0.35" IsHitTestVisible="False" />
+                          <Ellipse x:Name="BezelSweep" Canvas.Left="9" Canvas.Top="19" Width="162" Height="162" Stroke="{DynamicResource EpTickMajor}" StrokeThickness="6" Opacity="0" IsHitTestVisible="False" />
+                          <!-- Numerals above and below the orb only; at the sides they would meet the counters. -->
+                          <local:EngravedText x:Name="BezelLabelTop" Text="00" Canvas.Left="78" Width="24" TextAlignment="Center" FontFamily="{StaticResource EpFontMono}" FontSize="{StaticResource EpSizeLabel}" Foreground="{DynamicResource EpTertiary}" />
+                          <local:EngravedText x:Name="BezelLabelBottom" Text="30" Canvas.Left="78" Canvas.Top="184" Width="24" TextAlignment="Center" FontFamily="{StaticResource EpFontMono}" FontSize="{StaticResource EpSizeLabel}" Foreground="{DynamicResource EpTertiary}" />
                           <Ellipse x:Name="CoreRing" Canvas.Left="15" Canvas.Top="25" Width="150" Height="150" Stroke="{DynamicResource EpRing}" StrokeThickness="1" StrokeDashArray="4 3" Opacity="0.4" RenderTransformOrigin="0.5,0.5" IsHitTestVisible="False">
                             <Ellipse.RenderTransform>
                               <RotateTransform />
@@ -322,12 +332,15 @@
                           </Button>
                           <TextBlock x:Name="CoreHint" Text="单击光球或「启动服务」开始" Style="{StaticResource EpTextCaption}" Margin="0,9,0,0" TextTrimming="CharacterEllipsis" />
                         </StackPanel>
+                        <!-- Engraved corners (v3 §5.4), on top of the card's content -->
+                        <local:CornerOrnament x:Name="CoreCorners" Brush="{DynamicResource EpOrnament}" />
                       </Grid>
                     </Border>
 
-                    <!-- Channel list; the wide left padding leaves room for the line to the orb (§5.4) -->
-                    <Border Grid.Row="2" Style="{StaticResource EpGlassPanel}" Padding="28,14,12,12">
-                      <DockPanel>
+                    <!-- Channel list; the wide left margin leaves room for the line to the orb (§5.4) -->
+                    <Border Grid.Row="2" Style="{StaticResource EpGlassPanel}">
+                      <Grid>
+                      <DockPanel Margin="28,14,12,12">
                         <DockPanel DockPanel.Dock="Top" Height="20" Margin="0,0,0,8">
                           <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                             <ui:SymbolIcon x:Name="ChannelListLock" Symbol="LockClosed24" FontSize="{StaticResource EpSizeCaption}" Foreground="{DynamicResource EpTertiary}" Margin="0,0,5,0" Visibility="Collapsed" />
@@ -407,6 +420,8 @@
                           </ListBox.ItemTemplate>
                         </ListBox>
                       </DockPanel>
+                      <local:CornerOrnament x:Name="ListCorners" Brush="{DynamicResource EpOrnament}" />
+                      </Grid>
                     </Border>
 
                     <!-- Line from the active row to the orb and the request dots that climb it (§5.4); drawn over both panels -->
@@ -422,8 +437,10 @@
                 </ScrollViewer>
                 </Grid>
 
-                <!-- Details: the running-lock banner stays on top, the rest scrolls -->
+                <!-- Details: the running-lock banner stays on top, the rest scrolls; the engraved corners sit outside the
+                     scroller so they stay put -->
                 <Border Grid.Column="2" Style="{StaticResource EpGlassPanel}" CornerRadius="18">
+                  <Grid>
                   <DockPanel>
                 <Border x:Name="RunningLockBar" DockPanel.Dock="Top" Visibility="Collapsed" Background="{DynamicResource EpWarnBg}" BorderBrush="{DynamicResource EpWarnBorder}" BorderThickness="1" CornerRadius="10" Padding="12,7,8,7" Margin="20,16,20,0">
                   <DockPanel>
@@ -735,6 +752,8 @@
                       </StackPanel>
                     </ScrollViewer>
                   </DockPanel>
+                  <local:CornerOrnament x:Name="DetailCorners" Brush="{DynamicResource EpOrnament}" />
+                  </Grid>
                 </Border>
               </Grid>
             </TabItem>

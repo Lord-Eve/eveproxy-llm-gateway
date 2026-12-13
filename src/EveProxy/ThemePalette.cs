@@ -104,6 +104,16 @@ internal static class ThemePalette
         ("EpPulse", 0xFF2563EB, 0xFFEEF6FF),
         ("EpPulseFail", 0xFFE11D48, 0xFFFECDD3),
 
+        // Armillary decoration (docs/work-orders/eveproxy-visual-redesign-v3.md §4): corner marks, bezel ticks, orbits
+        // and the starfield. Decoration only, so not held to the text contrast ratios.
+        ("EpOrnament", 0x732563EB, 0x8093C5FD),
+        ("EpTick", 0x663B82F6, 0x80BFDBFE),
+        ("EpTickMajor", 0xCC1D4ED8, 0xE6DBEAFE),
+        ("EpOrbit", 0x803B82F6, 0x8C93C5FD),
+        ("EpOrbitSoft", 0x5960A5FA, 0x59DBEAFE),
+        ("EpStar", 0x5960A5FA, 0xFFDBEAFE),
+        ("EpConstellation", 0x1F3B82F6, 0x2493C5FD),
+
         // Toast.
         ("EpToastBg", 0xF0172554, 0xF5111A36),
         ("EpToastBorder", 0x6693C5FD, 0x4D93C5FD),

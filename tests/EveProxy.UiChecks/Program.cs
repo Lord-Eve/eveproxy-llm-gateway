@@ -352,6 +352,137 @@ internal static class Program
             Check(Bar("SuccessBar") == 1, "Changed counts must update the bars.");
             showCounts.Invoke(window, new object[] { 0L, 0L, 0L });
 
+            // Armillary decoration (v3): every new element is decoration, so it never takes the pointer and screen readers never meet it.
+            foreach (string name in new[] { "BezelTicks", "BezelMajor", "BezelSweep", "BezelLabelTop", "BezelLabelBottom", "CoreCorners", "ListCorners", "DetailCorners" })
+            {
+                var element = (UIElement)window.FindName(name);
+                Check(element != null && !element.IsHitTestVisible && System.Windows.Automation.Peers.UIElementAutomationPeer.CreatePeerForElement(element) == null,
+                    $"{name} must be decoration: not hit-testable and outside UI Automation.");
+            }
+            Check(window.FindName("BezelLabelTop") is TextBlock { Text: "00" } && window.FindName("BezelLabelBottom") is TextBlock { Text: "30" }, "The bezel numerals must read 00 above and 30 below.");
+            {
+                // 00 stands on a baseline 84 px above the orb's centre (90, 100); 30 hangs from a line 84 px below it.
+                var top = (TextBlock)window.FindName("BezelLabelTop");
+                var bottom = (TextBlock)window.FindName("BezelLabelBottom");
+                var face = new Typeface(top.FontFamily, top.FontStyle, top.FontWeight, top.FontStretch);
+                double baseline = new FormattedText("00", System.Globalization.CultureInfo.InvariantCulture, FlowDirection.LeftToRight, face, top.FontSize, Brushes.Black, null,
+                    TextOptions.GetTextFormattingMode(top), 1).Baseline;
+                Check(Math.Abs(Canvas.GetTop(top) + baseline - 16) < 0.25 && Canvas.GetTop(bottom) == 184 && Canvas.GetLeft(top) + top.Width / 2 == 90 && Canvas.GetLeft(bottom) + bottom.Width / 2 == 90
+                    && ReferenceEquals(top.FontFamily, Application.Current.Resources["EpFontMono"]) && top.FontSize == 11,
+                    $"The bezel numerals must sit 84 px above and below the orb's centre, centred, in the 11 px monospace face (00 baseline at {Canvas.GetTop(top) + baseline:0.00}, 30 top at {Canvas.GetTop(bottom)}).");
+            }
+            // The tick rings, drawn alone in black at four times the pixel density and read round their circle (radius 78
+            // about the orb's centre), clockwise from the top in tenths of a degree: each run of inked samples is one tick.
+            double[] TickAngles(System.Windows.Shapes.Shape source)
+            {
+                const double scale = 4, radius = 78;
+                var copy = new System.Windows.Shapes.Ellipse
+                {
+                    Width = source.Width, Height = source.Height, Stroke = Brushes.Black, StrokeThickness = source.StrokeThickness,
+                    StrokeDashArray = source.StrokeDashArray, StrokeDashOffset = source.StrokeDashOffset, StrokeDashCap = source.StrokeDashCap,
+                    RenderTransform = source.RenderTransform, RenderTransformOrigin = source.RenderTransformOrigin
+                };
+                Canvas.SetLeft(copy, Canvas.GetLeft(source));
+                Canvas.SetTop(copy, Canvas.GetTop(source));
+                var plate = new Canvas { Width = 180, Height = 200, Children = { copy } };
+                plate.Measure(new Size(180, 200));
+                plate.Arrange(new Rect(0, 0, 180, 200));
+                var bitmap = new RenderTargetBitmap((int)(180 * scale), (int)(200 * scale), 96 * scale, 96 * scale, PixelFormats.Pbgra32);
+                bitmap.Render(plate);
+                var pixels = new byte[bitmap.PixelWidth * bitmap.PixelHeight * 4];
+                bitmap.CopyPixels(pixels, bitmap.PixelWidth * 4, 0);
+                bool Inked(int tenth)
+                {
+                    double angle = tenth / 10.0 * Math.PI / 180;
+                    int x = (int)((90 + radius * Math.Sin(angle)) * scale), y = (int)((100 - radius * Math.Cos(angle)) * scale);
+                    return pixels[(y * bitmap.PixelWidth + x) * 4 + 3] > 64;
+                }
+                var inked = Enumerable.Range(0, 3600).Select(Inked).ToArray();
+                // Start reading in a gap, so no tick is split across 0°.
+                int origin = Array.FindIndex(inked, i => !i);
+                if (origin < 0) return [];
+                var centres = new List<double>();
+                for (int k = 0, runStart = -1; k <= 3600; k++)
+                {
+                    int i = (origin + k) % 3600;
+                    bool on = k < 3600 && inked[i];
+                    if (on && runStart < 0) runStart = k;
+                    if (!on && runStart >= 0) { centres.Add(((origin + (runStart + k - 1) / 2.0) / 10.0) % 360); runStart = -1; }
+                }
+                return centres.Select(c => c > 359 ? c - 360 : c).OrderBy(c => c).ToArray();
+            }
+            bool EvenlyFrom(double[] angles, int count, double step) =>
+                angles.Length == count && angles.Select((a, k) => Math.Abs(a - k * step)).All(error => error < 0.6);
+            var ticks = TickAngles((System.Windows.Shapes.Shape)window.FindName("BezelTicks"));
+            Check(EvenlyFrom(ticks, 60, 6), $"The bezel must carry 60 evenly spaced ticks, the first straight up and none crowding it (read {ticks.Length}: {string.Join(", ", ticks.Take(4).Select(a => a.ToString("0.0")))} … {string.Join(", ", ticks.TakeLast(2).Select(a => a.ToString("0.0")))}).");
+            var majors = TickAngles((System.Windows.Shapes.Shape)window.FindName("BezelMajor"));
+            Check(EvenlyFrom(majors, 4, 90), $"The major ticks must fall on 0, 15, 30 and 45 (read {string.Join(", ", majors.Select(a => a.ToString("0.0")))}).");
+            {
+                // The start sweep lights the ticks clockwise from the top.
+                var sweepTicks = (DependencyProperty)typeof(MainWindow).GetField("SweepTicksProperty", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+                window.SetValue(sweepTicks, 15);
+                var lit = TickAngles((System.Windows.Shapes.Shape)window.FindName("BezelSweep"));
+                window.SetValue(sweepTicks, 0);
+                var none = TickAngles((System.Windows.Shapes.Shape)window.FindName("BezelSweep"));
+                window.SetValue(sweepTicks, 60);
+                var all = TickAngles((System.Windows.Shapes.Shape)window.FindName("BezelSweep"));
+                window.SetValue(sweepTicks, 0);
+                Check(EvenlyFrom(lit, 15, 6) && none.Length == 0 && EvenlyFrom(all, 60, 6),
+                    $"The sweep must light the first ticks clockwise from the top (15 lit read {string.Join(", ", lit.Select(a => a.ToString("0")))}; 0 lit read {none.Length}; 60 lit read {all.Length}).");
+            }
+            {
+                // Corner marks sit on top of each panel's content; the detail panel's stay outside its scroller.
+                var detailCorners = (FrameworkElement)window.FindName("DetailCorners");
+                Check(Ancestors(detailCorners).OfType<ScrollViewer>().FirstOrDefault() == null && ((Panel)detailCorners.Parent).Children[^1] == detailCorners
+                    && ((Panel)((FrameworkElement)window.FindName("CoreCorners")).Parent).Children[^1] == window.FindName("CoreCorners")
+                    && ((Panel)((FrameworkElement)window.FindName("ListCorners")).Parent).Children[^1] == window.FindName("ListCorners"),
+                    "Corner marks must be the top layer of each panel, and the detail panel's must not scroll.");
+                var corners = new CornerOrnament { Brush = Brushes.Black, Width = 120, Height = 80 };
+                corners.Measure(new Size(120, 80));
+                corners.Arrange(new Rect(0, 0, 120, 80));
+                var bitmap = new RenderTargetBitmap(120, 80, 96, 96, PixelFormats.Pbgra32);
+                bitmap.Render(corners);
+                var pixels = new byte[120 * 80 * 4];
+                bitmap.CopyPixels(pixels, 120 * 4, 0);
+                byte Alpha(int x, int y) => pixels[(y * 120 + x) * 4 + 3];
+                // Inset 8: the top-left L runs along row 8 and column 8 for 12 px; a rivet sits on that corner and the bottom-right one.
+                Check(Alpha(19, 8) == 255 && Alpha(20, 8) == 0 && Alpha(8, 19) == 255 && Alpha(8, 20) == 0 && Alpha(111, 19) == 255 && Alpha(100, 71) == 255 && Alpha(99, 71) == 0
+                    && Alpha(60, 8) == 0 && Alpha(60, 40) == 0 && Alpha(9, 9) > 200 && Alpha(110, 70) > 200 && Alpha(110, 9) == 0 && Alpha(9, 70) == 0,
+                    "Corner marks must draw a crisp 12 px L at each corner, 8 px in, with rivets top-left and bottom-right only (read " + string.Join(" ", new[] { (19, 8), (20, 8), (8, 19), (8, 20), (111, 19), (100, 71), (99, 71), (60, 8), (60, 40), (9, 9), (110, 70), (110, 9), (9, 70) }.Select(p => $"{p}={Alpha(p.Item1, p.Item2)}")) + ").");
+            }
+            {
+                // Theme changes reach the decoration through resources: no stale colour after switching.
+                var ornament = (CornerOrnament)window.FindName("CoreCorners");
+                var ticksRing = (System.Windows.Shapes.Shape)window.FindName("BezelTicks");
+                Color Tone(Brush? brush) => ((SolidColorBrush)brush!).Color;
+                var lightOrnament = Tone(ornament.Brush);
+                var lightTicks = Tone(ticksRing.Stroke);
+                typeof(MainWindow).GetMethod("ToggleTheme_Click", flags)!.Invoke(window, new object[] { window, new RoutedEventArgs() });
+                Check(Tone(ornament.Brush) == Argb(0x8093C5FD) && Tone(ticksRing.Stroke) == Argb(0x80BFDBFE),
+                    "The night theme must recolour the corner marks and ticks.");
+                typeof(MainWindow).GetMethod("ToggleTheme_Click", flags)!.Invoke(window, new object[] { window, new RoutedEventArgs() });
+                Check(Tone(ornament.Brush) == lightOrnament && lightOrnament == Argb(0x732563EB) && Tone(ticksRing.Stroke) == lightTicks && lightTicks == Argb(0x663B82F6),
+                    "Switching back must restore the day colours of the corner marks and ticks.");
+            }
+            // Stopped: dim ticks, no sweep.
+            Check(((UIElement)window.FindName("BezelTicks")).Opacity == 0.35 && ((UIElement)window.FindName("BezelMajor")).Opacity == 0.35 && ((UIElement)window.FindName("BezelSweep")).Opacity == 0,
+                "A stopped service must leave the bezel dim and unlit.");
+            {
+                // A shown window plays the sweep once per start: full strength while it lights, from no tick; a stop cancels it.
+                var applyBezel = typeof(MainWindow).GetMethod("ApplyBezel", flags)!;
+                var sweepTicks = (DependencyProperty)typeof(MainWindow).GetField("SweepTicksProperty", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+                bool Sweeping() => (bool)typeof(MainWindow).GetField("sweeping", flags)!.GetValue(window)!;
+                var sweepRing = (UIElement)window.FindName("BezelSweep");
+                applyBezel.Invoke(window, new object[] { ServiceVisual.Starting, true });
+                Check(Sweeping() && sweepRing.Opacity == 1 && window.HasAnimatedProperties && (int)window.GetValue(sweepTicks) == 0, "Starting in a shown window must begin the clockwise sweep from an unlit bezel.");
+                applyBezel.Invoke(window, new object[] { ServiceVisual.Running, true });
+                Check(Sweeping() && sweepRing.Opacity == 1, "Reaching running mid-sweep must let the sweep finish.");
+                applyBezel.Invoke(window, new object[] { ServiceVisual.Stopping, true });
+                Check(!Sweeping() && !window.HasAnimatedProperties && sweepRing.HasAnimatedProperties, "Stopping must end the sweep and fade the lit ticks out.");
+                applyBezel.Invoke(window, new object[] { ServiceVisual.Stopped, false });
+                Check(sweepRing.Opacity == 0 && !sweepRing.HasAnimatedProperties, "A stopped bezel must come to rest unlit.");
+            }
+
             // TrackedText lays out whole characters and lays them out again when the monitor's scale changes.
             var tracked = new TrackedText { Text = "\U0001F600A", FontSize = 12 };
             var layout = typeof(TrackedText).GetMethod("Layout", flags)!;
@@ -367,6 +498,9 @@ internal static class Program
                 && ((SolidColorBrush)((TextBlock)window.FindName("ServiceDetail")).Foreground).Color == ((SolidColorBrush)Application.Current.Resources["EpErrText"]!).Color
                 && System.Windows.Automation.AutomationProperties.GetName((Button)window.FindName("CoreOrb")).Contains("启动") && ((TextBlock)window.FindName("StartCaption")).Text == "重新启动"
                 && providerList.Items.Cast<ProviderChannelItem>().Single(i => i.IsActive) is { IsFault: true, Subtitle: "启动未成功 · 原因见状态栏" }, "A failed start must show the fault orb, mark the active row and offer a restart.");
+            Check(((System.Windows.Shapes.Shape)window.FindName("BezelTicks")).Stroke == Application.Current.Resources["EpErrDot"] && ((System.Windows.Shapes.Shape)window.FindName("BezelMajor")).Stroke == Application.Current.Resources["EpErrDot"]
+                && ((UIElement)window.FindName("BezelTicks")).Opacity == 0.5 && ((UIElement)window.FindName("BezelSweep")).Opacity == 0,
+                "A failed start must turn the bezel ticks rose at half strength.");
             typeof(MainWindow).GetField("startFailure", flags)!.SetValue(window, null);
             typeof(MainWindow).GetMethod("UpdateState", flags)!.Invoke(window, null);
             Check(((TrackedText)window.FindName("CoreStateLabel")).Text == "CORE · OFFLINE" && ((UIElement)window.FindName("OrbFault")).Opacity == 0 && ((UIElement)window.FindName("OrbOff")).Opacity == 1, "Clearing the failure must return the orb to its stopped look.");
@@ -850,6 +984,11 @@ internal static class Program
                 Check(((TrackedText)window.FindName("CoreStateLabel")).Text == "CORE · ONLINE" && ((UIElement)window.FindName("OrbOff")).Opacity == 0
                     && ((UIElement)window.FindName("CoreHalo")).Opacity == 1 && motion.Loops.Count(l => l.IsWanted) == 6,
                     "A running service must light the orb and want its breathing, ring, scope and status-light loops besides the background silk.");
+                // Hidden windows skip the sweep and show its end: every tick lit, resting at half strength over ticks at 0.6.
+                var sweepTicks = (DependencyProperty)typeof(MainWindow).GetField("SweepTicksProperty", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+                Check(((UIElement)window.FindName("BezelTicks")).Opacity == 0.6 && ((UIElement)window.FindName("BezelSweep")).Opacity == 0.5 && (int)window.GetValue(sweepTicks) == 60
+                    && ((System.Windows.Shapes.Shape)window.FindName("BezelTicks")).Stroke == Application.Current.Resources["EpTick"],
+                    "A running service must keep the bezel lit.");
                 // The list while running (§5.3): the active row is live, the others dim, and the badge and hint say why.
                 var live = providerList.Items.Cast<ProviderChannelItem>().Single(i => i.IsActive);
                 var liveRow = (FrameworkElement)providerList.ItemContainerGenerator.ContainerFromItem(live);
@@ -1124,6 +1263,14 @@ internal static class Program
             if (element is UIElement { Visibility: not Visibility.Visible }) return false;
         return true;
     }
+
+    private static IEnumerable<DependencyObject> Ancestors(DependencyObject node)
+    {
+        for (var parent = VisualTreeHelper.GetParent(node); parent != null; parent = VisualTreeHelper.GetParent(parent))
+            yield return parent;
+    }
+
+    private static Color Argb(uint value) => Color.FromArgb((byte)(value >> 24), (byte)(value >> 16), (byte)(value >> 8), (byte)value);
 
     private static IEnumerable<DependencyObject> Descendants(DependencyObject node)
     {

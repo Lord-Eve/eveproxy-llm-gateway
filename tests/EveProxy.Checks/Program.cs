@@ -513,6 +513,12 @@ Check(looks[ServiceVisual.Stopping] is { Off: 1, Halo: 0, Breathe: false, Spin: 
 Check(looks[ServiceVisual.Error] is { Fault: 1, HaloFault: > 0, RingBrush: "EpErrDot", LabelBrush: "EpErrText", Shake: true, Breathe: false, Spin: false, Label: "CORE · FAULT" }, "A failed start must turn rose and shake once.");
 Check(looks.Values.All(l => (l.Breathe ? 1 : 0) + (l.BreatheFast ? 1 : 0) <= 1 && (l.Spin ? 1 : 0) + (l.SpinFast ? 1 : 0) <= 1), "At most one breath and one spin may run at a time.");
 Check(looks[ServiceVisual.Running].Hint.Contains("长按") && looks[ServiceVisual.Running].OrbName.Contains("长按") && looks[ServiceVisual.Stopped].OrbName.Contains("启动"), "The orb must tell how it starts and stops the service.");
+// The armillary bezel (v3 §6): dim and unlit when stopped, lit by the start sweep, rose after a failed start.
+var armillary = Enum.GetValues<ServiceVisual>().ToDictionary(v => v, ArmillaryLook.Of);
+Check(armillary[ServiceVisual.Stopped] is { Ticks: 0.35, Sweep: 0, TickBrush: "EpTick", MajorBrush: "EpTickMajor" } && armillary[ServiceVisual.Stopping] is { Ticks: 0.35, Sweep: 0 },
+    "Stopped and stopping must dim the bezel ticks and hide the sweep.");
+Check(armillary[ServiceVisual.Starting] is { Sweep: 0.5 } && armillary[ServiceVisual.Running] is { Ticks: 0.6, Sweep: 0.5, TickBrush: "EpTick" }, "Starting must light the bezel and running keep it lit.");
+Check(armillary[ServiceVisual.Error] is { Ticks: 0.5, Sweep: 0, TickBrush: "EpErrDot", MajorBrush: "EpErrDot" }, "A failed start must turn the bezel ticks rose at half strength.");
 
 // Counter bars: full request bar once anything was asked, shares for the others with a 2% floor.
 Check(CountBars.Of(0, 0, 0) == (0, 0, 0), "Without requests all bars must be empty.");
