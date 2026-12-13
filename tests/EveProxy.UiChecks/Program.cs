@@ -483,6 +483,11 @@ internal static class Program
                 var sweepRing = (UIElement)window.FindName("BezelSweep");
                 applyBezel.Invoke(window, new object[] { ServiceVisual.Starting, true });
                 Check(Sweeping() && sweepRing.Opacity == 1 && window.HasAnimatedProperties && (int)window.GetValue(sweepTicks) == 0, "Starting in a shown window must begin the clockwise sweep from an unlit bezel.");
+                // Ease.Standard, so the hand can be seen going round: under a fifth lit after 80 ms, most of the ring by 400 ms.
+                var sweepCurve = (System.Windows.Media.Animation.Int32Animation)typeof(MainWindow).GetMethod("SweepAnimation", flags)!.Invoke(window, null)!;
+                Check(ReferenceEquals(sweepCurve.EasingFunction, Application.Current.Resources["EaseFn.Standard"]) && sweepCurve.Duration.TimeSpan.TotalMilliseconds == 800
+                    && sweepCurve.From == 0 && sweepCurve.To == 60 && sweepCurve.EasingFunction.Ease(0.1) < 0.2 && sweepCurve.EasingFunction.Ease(0.5) > 0.8,
+                    "The sweep must light the 60 ticks over 800 ms on Ease.Standard, visibly rather than in a flash.");
                 applyBezel.Invoke(window, new object[] { ServiceVisual.Running, true });
                 Check(Sweeping() && sweepRing.Opacity == 1, "Reaching running mid-sweep must let the sweep finish.");
                 applyBezel.Invoke(window, new object[] { ServiceVisual.Stopping, true });
