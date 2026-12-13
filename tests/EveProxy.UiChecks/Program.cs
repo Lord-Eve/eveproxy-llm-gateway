@@ -337,7 +337,8 @@ internal static class Program
                 var board = (System.Windows.Media.Animation.Storyboard)typeof(MotionLoop).GetField("storyboard", flags)!.GetValue(twinkle[0])!;
                 var twinkles = board.Children.Cast<System.Windows.Media.Animation.DoubleAnimation>().ToArray();
                 Check(twinkles.Length == 5 && twinkles.All(a => a.From == 0.25 && a.To == 0.9 && a.Duration.TimeSpan.TotalSeconds * 2 == 4 && a.AutoReverse)
-                    && twinkles.Select(a => a.BeginTime!.Value.TotalSeconds).Distinct().Count() == 5, "Five stars must twinkle between 0.25 and 0.9 over 4 s, each starting at its own time.");
+                    && twinkles.Select(a => a.BeginTime!.Value.TotalSeconds).Distinct().Count() == 5 && twinkling.Children.Cast<UIElement>().All(s => s.Opacity == 0.25),
+                    "Five stars must twinkle between 0.25 and 0.9 over 4 s, each starting at its own time from where it rests.");
                 var plot = typeof(MainWindow).GetMethod("PlotSky", BindingFlags.Static | BindingFlags.NonPublic)!;
                 var again = plot.Invoke(null, null)!;
                 var stars = (System.Collections.IEnumerable)typeof(MainWindow).GetProperty("Stars", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;

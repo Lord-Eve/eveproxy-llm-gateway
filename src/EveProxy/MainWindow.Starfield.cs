@@ -32,7 +32,8 @@ public partial class MainWindow
         var twinkleDelay = TimeSpan.Zero;
         foreach (var star in Stars)
         {
-            var dot = new Ellipse { Width = star.Size, Height = star.Size, Opacity = star.Opacity };
+            // A twinkling star rests where its twinkle starts, so the staggered starts do not jump.
+            var dot = new Ellipse { Width = star.Size, Height = star.Size, Opacity = star.Twinkles ? 0.25 : star.Opacity };
             dot.SetResourceReference(Shape.FillProperty, "EpStar");
             (star.Twinkles ? StarFieldTwinkle : StarFieldStill).Children.Add(dot);
             placedStars.Add((dot, star));
