@@ -18,7 +18,7 @@ namespace EveProxy;
 // press stops a running one. Also the counters under it and the toast for short notices.
 public partial class MainWindow
 {
-    private MotionLoop? breatheLoop, breatheFastLoop, spinLoop, spinFastLoop;
+    private MotionLoop? breatheLoop, breatheFastLoop, spinLoop, spinFastLoop, orbitOuterLoop, orbitInnerLoop;
     private readonly DispatcherTimer orbPressTimer = new();
     private readonly DispatcherTimer noticeTimer = new();
     private bool orbPressFired;
@@ -29,8 +29,12 @@ public partial class MainWindow
         // a frame at 15–20 fps; the fast booting breath and 6 s ring keep the full 30 (§9 CPU budget).
         breatheLoop = Motion.Register(Breathe(TimeSpan.FromSeconds(1.5)), OrbBody, frameRate: 20);
         breatheFastLoop = Motion.Register(Breathe(TimeSpan.FromSeconds(0.45)), OrbBody);
-        spinLoop = Motion.Register(Spin(TimeSpan.FromSeconds(60)), CoreRing, frameRate: 15);
-        spinFastLoop = Motion.Register(Spin(TimeSpan.FromSeconds(6)), CoreRing);
+        // The v2 ring is now the middle orbit and turns with its satellites (v3 §5.2); the outer and inner orbits move at
+        // 3 and 15 px a second at their ends, so 15 and 20 frames a second keep them smooth.
+        spinLoop = Motion.Register(Spin(TimeSpan.FromSeconds(60), OrbitMid, 38), OrbitMid, frameRate: 15);
+        spinFastLoop = Motion.Register(Spin(TimeSpan.FromSeconds(6), OrbitMid, 38), OrbitMid);
+        orbitOuterLoop = Motion.Register(Spin(Token<Duration>("Dur.Orbit.Outer").TimeSpan, OrbitOuter, -24), OrbitOuter, frameRate: 15);
+        orbitInnerLoop = Motion.Register(Spin(Token<Duration>("Dur.Orbit.Inner").TimeSpan, OrbitInner, 90, reverse: true), OrbitInner, frameRate: 20);
         orbPressTimer.Interval = Token<Duration>("Dur.LongPress").TimeSpan;
         orbPressTimer.Tick += OrbPressElapsed;
         // The press follows IsPressed, which the mouse, touch and a held Space all set: pressing starts the long press,
@@ -44,6 +48,7 @@ public partial class MainWindow
         foreach (var (spot, duration) in new[] { (SilkA, "Dur.SilkA"), (SilkB, "Dur.SilkB") })
             Motion.Register(Drift(spot, Token<Duration>(duration)), spot, frameRate: 5).Play();
         InitializeBezel();
+        InitializeArmillary();
     }
 
     // --- Bezel (v3 §5.1) -------------------------------------------------------------------------------------
@@ -167,10 +172,14 @@ public partial class MainWindow
         return board;
     }
 
-    private Storyboard Spin(TimeSpan turn)
+    // One turn of an orbit about the orb every 	urn, clockwise or (reverse) anticlockwise. rom is the orbit's tilt,
+    // where it rests while still. The animation adds a whole turn to wherever the orbit stands when it begins, so the
+    // booting ring hands over to the running one, or a settling orbit starts again, without jumping back to the tilt.
+    private static Storyboard Spin(TimeSpan turn, FrameworkElement target, double from, bool reverse = false)
     {
-        var animation = new DoubleAnimation(0, 360, turn) { RepeatBehavior = RepeatBehavior.Forever };
-        Storyboard.SetTarget(animation, CoreRing);
+        ((RotateTransform)target.RenderTransform).Angle = from;
+        var animation = new DoubleAnimation { By = reverse ? -360 : 360, Duration = turn, RepeatBehavior = RepeatBehavior.Forever };
+        Storyboard.SetTarget(animation, target);
         Storyboard.SetTargetProperty(animation, new PropertyPath("(UIElement.RenderTransform).(RotateTransform.Angle)"));
         return new Storyboard { Children = { animation } };
     }
@@ -192,10 +201,13 @@ public partial class MainWindow
         AutomationProperties.SetName(CoreOrb, look.OrbName);
         if (look.Breathe) breatheLoop!.Play(); else breatheLoop!.Stop();
         if (look.BreatheFast) breatheFastLoop!.Play(); else breatheFastLoop!.Stop();
+        double midAngle = Turn(OrbitMid).Angle;
         if (look.Spin) spinLoop!.Play(); else spinLoop!.Stop();
         if (look.SpinFast) spinFastLoop!.Play(); else spinFastLoop!.Stop();
+        if (!look.Spin && !look.SpinFast) Settle(OrbitMid, midAngle, animate);
         if (look.Shake && animate) Shake();
         ApplyBezel(visual, animate);
+        ApplyOrbits(visual, animate);
         if (visual != ServiceVisual.Running) EndOrbPress();
     }
 

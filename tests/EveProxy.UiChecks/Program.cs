@@ -39,6 +39,14 @@ internal static class Program
             app.Shutdown();
             return;
         }
+        if (args.Length >= 2 && args[0] == "--record")
+        {
+            // Frames of the live stage while the service starts, runs, stops and fails, for review (no checks):
+            // --record <directory> [--dark]. Opens a real window off screen for about 15 seconds.
+            Record(window, args[1], args.Contains("--dark"));
+            app.Shutdown();
+            return;
+        }
         if (args.Length >= 2 && args[0] == "--states")
         {
             // Screenshots of every service state for review (no checks): --states <directory> [--dark].
@@ -482,6 +490,117 @@ internal static class Program
                 applyBezel.Invoke(window, new object[] { ServiceVisual.Stopped, false });
                 Check(sweepRing.Opacity == 0 && !sweepRing.HasAnimatedProperties, "A stopped bezel must come to rest unlit.");
             }
+            {
+                var coreOrb = (Button)window.FindName("CoreOrb");
+                // Orbits (v3 §5.2): three tilted ellipses about the orb's centre; the middle one is the v2 dashed ring.
+                foreach (string name in new[] { "OrbitOuter", "OrbitMid", "OrbitInner", "SatelliteLayer" })
+                {
+                    var element = (UIElement)window.FindName(name);
+                    Check(element != null && !element.IsHitTestVisible && System.Windows.Automation.Peers.UIElementAutomationPeer.CreatePeerForElement(element) == null,
+                        $"{name} must be decoration: not hit-testable and outside UI Automation.");
+                }
+                RotateTransform TurnOf(string name) => (RotateTransform)((UIElement)window.FindName(name)).RenderTransform;
+                var coreRing = (System.Windows.Shapes.Ellipse)window.FindName("CoreRing");
+                Check(coreRing.Parent == window.FindName("OrbitMid") && coreRing.Width == 128 && coreRing.Height == 60 && coreRing.StrokeDashArray.SequenceEqual(new[] { 4.0, 3.0 }),
+                    "The core ring must become the dashed 128 × 60 middle orbit.");
+                foreach (var (name, width, height, tilt, line, thickness) in new[] { ("OrbitOuter", 140.0, 44.0, -24.0, "OrbitOuterLine", 1.0), ("OrbitMid", 128.0, 60.0, 38.0, "CoreRing", 1.0), ("OrbitInner", 116.0, 24.0, 90.0, "OrbitInnerLine", 0.8) })
+                {
+                    var orbit = (FrameworkElement)window.FindName(name);
+                    var path = (System.Windows.Shapes.Shape)window.FindName(line);
+                    Check(orbit.Width == width && orbit.Height == height && Canvas.GetLeft(orbit) + width / 2 == 90 && Canvas.GetTop(orbit) + height / 2 == 100 && orbit.RenderTransformOrigin == new Point(0.5, 0.5)
+                        && TurnOf(name).Angle == tilt && path.Width == width && path.Height == height && path.StrokeThickness == thickness,
+                        $"{name} must be a {width} × {height} ellipse about the orb's centre, resting at {tilt}°.");
+                }
+                Check(((UIElement)window.FindName("OrbitOuter")).Opacity == 0.35 && ((UIElement)window.FindName("OrbitInner")).Opacity == 0.35 && ((UIElement)window.FindName("SatelliteLayer")).Opacity == 0.45
+                    && ((System.Windows.Shapes.Shape)window.FindName("OrbitOuterLine")).Stroke == Application.Current.Resources["EpOrbit"] && ((System.Windows.Shapes.Shape)window.FindName("OrbitInnerLine")).Stroke == Application.Current.Resources["EpOrbitSoft"],
+                    "A stopped service must leave the outer and inner orbits faint and the satellites dim.");
+                // Loops: outer 140 s, middle 60 s (6 s while booting), inner 24 s the other way.
+                (double Seconds, double By, int? Fps, UIElement Target) Spin(string field)
+                {
+                    var loop = (MotionLoop)typeof(MainWindow).GetField(field, flags)!.GetValue(window)!;
+                    var board = (System.Windows.Media.Animation.Storyboard)typeof(MotionLoop).GetField("storyboard", flags)!.GetValue(loop)!;
+                    var turn = (System.Windows.Media.Animation.DoubleAnimation)board.Children[0];
+                    return (turn.Duration.TimeSpan.TotalSeconds, turn.By!.Value, loop.FrameRate, (UIElement)System.Windows.Media.Animation.Storyboard.GetTarget(turn));
+                }
+                Check(Spin("orbitOuterLoop") == (140, 360, 15, (UIElement)window.FindName("OrbitOuter")) && Spin("spinLoop") == (60, 360, 15, (UIElement)window.FindName("OrbitMid"))
+                    && Spin("spinFastLoop") == (6, 360, 30, (UIElement)window.FindName("OrbitMid")) && Spin("orbitInnerLoop") == (24, -360, 20, (UIElement)window.FindName("OrbitInner")),
+                    "The orbits must turn once in 140, 60 (6 while booting) and 24 seconds, the inner one the other way.");
+                // A stopping orbit goes back to its tilt the shorter way round.
+                var settle = typeof(MainWindow).GetMethod("Settle", flags)!;
+                double SettleStart(double from, double rest) => (double)typeof(MainWindow).GetMethod("SettleStart", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, new object[] { from, rest })!;
+                settle.Invoke(window, new object[] { window.FindName("OrbitOuter"), 300.0, true });
+                bool settling = TurnOf("OrbitOuter").HasAnimatedProperties;
+                settle.Invoke(window, new object[] { window.FindName("OrbitOuter"), 100.0, false });
+                Check(settling && TurnOf("OrbitOuter").Angle == -24 && !TurnOf("OrbitOuter").HasAnimatedProperties
+                    && SettleStart(300, -24) == -60 && SettleStart(100, -24) == 100 && SettleStart(-24 + 3 * 360 + 10, -24) == -14 && SettleStart(90 - 1000, 90) == 170,
+                    "A stopping orbit must settle back to its tilt the shorter way round when shown, and jump there unseen.");
+
+                // Satellites (v3 §5.3): six, one per channel, seated by the default order; the active one larger.
+                var layer = (Canvas)window.FindName("SatelliteLayer");
+                var satellites = Descendants(layer).OfType<Grid>().Where(g => g.Tag is string).ToDictionary(g => (string)g.Tag);
+                System.Windows.Shapes.Ellipse Body(string provider) => (System.Windows.Shapes.Ellipse)satellites[provider].Children[1];
+                System.Windows.Shapes.Ellipse Halo(string provider) => (System.Windows.Shapes.Ellipse)satellites[provider].Children[0];
+                Check(satellites.Count == 6 && satellites.Keys.OrderBy(k => k).SequenceEqual(Providers.DefaultOrder.OrderBy(k => k)), "The satellite layer must hold exactly one satellite per channel.");
+                Check(satellites[Providers.DeepSeek].Parent == window.FindName("SatelliteOuter") && satellites[Providers.CodeBuddy].Parent == window.FindName("SatelliteOuter")
+                    && satellites[Providers.Grok].Parent == window.FindName("SatelliteMid") && satellites[Providers.WorkBuddy].Parent == window.FindName("SatelliteMid")
+                    && satellites[Providers.Qingyan].Parent == window.FindName("SatelliteInner") && satellites[Providers.DeepAi].Parent == window.FindName("SatelliteInner")
+                    && new[] { "Outer", "Mid", "Inner" }.All(o => ReferenceEquals(((UIElement)window.FindName("Satellite" + o)).RenderTransform, ((UIElement)window.FindName("Orbit" + o)).RenderTransform)),
+                    "Satellites must ride their orbits: DeepSeek and CodeBuddy the outer, Grok and WorkBuddy the middle, 清言 and DeepAI Code the inner.");
+                Point Centre(string provider) => satellites[provider].TranslatePoint(new Point(9, 9), (UIElement)coreOrb.Parent);
+                double Reach(string provider) { var p = Centre(provider); return Math.Sqrt((p.X - 90) * (p.X - 90) + (p.Y - 100) * (p.Y - 100)); }
+                Check(Math.Abs(Reach(Providers.DeepSeek) - 70) < 0.05 && Math.Abs(Reach(Providers.Grok) - 30) < 0.05 && Math.Abs(Reach(Providers.Qingyan) - 58) < 0.05,
+                    $"Satellites must sit at the ends of the outer and inner long axes and of the middle short axis (read {Reach(Providers.DeepSeek):0.00}, {Reach(Providers.Grok):0.00}, {Reach(Providers.Qingyan):0.00}; DeepSeek at {Centre(Providers.DeepSeek)}).");
+                var active = ((Settings)typeof(MainWindow).GetField("settings", flags)!.GetValue(window)!).Provider;
+                Check(Body(active).Width == 9 && Body(active).Fill == Chip(active) && satellites.Keys.Where(p => p != active).All(p => Body(p).Width == 6)
+                    && Body(Providers.DeepSeek).Fill == Chip(Providers.DeepSeek)
+                    && Body(Providers.Grok).Fill == Brushes.Transparent && Body(Providers.Grok).Stroke == Chip(Providers.Grok) && Body(Providers.Grok).StrokeThickness == 1.2
+                    && satellites.Keys.All(p => Halo(p).Opacity == 0),
+                    "Satellites must take their channel's colour, be hollow without accounts, enlarge the active channel and show no halo while stopped.");
+                // Switching the channel moves the enlargement at once.
+                var settingsField = typeof(MainWindow).GetField("settings", flags)!;
+                var before = (Settings)settingsField.GetValue(window)!;
+                var switched = before.Clone();
+                switched.Provider = Providers.DeepSeek;
+                settingsField.SetValue(window, switched);
+                foreach (var method in new[] { "LoadSettings", "LoadAccounts", "ResetAccount" }) typeof(MainWindow).GetMethod(method, flags)!.Invoke(window, null);
+                Check(Body(Providers.DeepSeek).Width == 9 && Body(Providers.DeepSeek).Fill == Chip(Providers.DeepSeek) && Body(active).Width == 6,
+                    "Switching the channel must enlarge the new channel's satellite in its colour.");
+                settingsField.SetValue(window, before);
+                foreach (var method in new[] { "LoadSettings", "LoadAccounts", "ResetAccount" }) typeof(MainWindow).GetMethod(method, flags)!.Invoke(window, null);
+                // The middle satellites lie over the orb: shown in front of it (lower half), hidden behind it (upper half).
+                var mid = TurnOf("OrbitMid");
+                Check(satellites[Providers.Grok].Opacity == 1 && satellites[Providers.WorkBuddy].Opacity == 0 && satellites[Providers.DeepSeek].Opacity == 1,
+                    "At rest the lower middle satellite must show and the upper one hide behind the orb.");
+                mid.Angle = 218;
+                bool swapped = satellites[Providers.Grok].Opacity == 0 && satellites[Providers.WorkBuddy].Opacity == 1;
+                mid.Angle = -90;
+                bool onEquator = Math.Abs(satellites[Providers.Grok].Opacity - 0.5) < 1e-9;
+                mid.Angle = 38;
+                Check(swapped && onEquator && satellites[Providers.Grok].Opacity == 1, "Middle satellites must hide while behind the orb and fade across its equator.");
+                // The orb keeps its click and long press, also where a satellite crosses it.
+                var plate = (Canvas)coreOrb.Parent;
+                root.Measure(new Size(1080, 740)); root.Arrange(new Rect(0, 0, 1080, 740)); root.UpdateLayout();
+                // The window is never shown here, so InputHitTest has nothing to go on: probe the visual tree as input does,
+                // passing over whatever does not take the pointer.
+                DependencyObject? HitAt(Point point)
+                {
+                    DependencyObject? hit = null;
+                    VisualTreeHelper.HitTest(plate, d => d is UIElement { IsHitTestVisible: false } ? HitTestFilterBehavior.ContinueSkipSelfAndChildren : HitTestFilterBehavior.Continue,
+                        r => { hit = r.VisualHit; return HitTestResultBehavior.Stop; }, new PointHitTestParameters(point));
+                    return hit;
+                }
+                var atCentre = HitAt(new Point(90, 100));
+                var atSatellite = HitAt(Centre(Providers.Grok));
+                // The probe does lie on the satellite: with the orb's button out of the way, it finds the satellite only
+                // once the layer takes the pointer.
+                coreOrb.IsHitTestVisible = false;
+                bool layerPassesThrough = HitAt(Centre(Providers.Grok)) is not DependencyObject passed || !satellites[Providers.Grok].IsAncestorOf(passed);
+                layer.IsHitTestVisible = true;
+                bool probeFindsSatellite = layerPassesThrough && HitAt(Centre(Providers.Grok)) is DependencyObject probed && satellites[Providers.Grok].IsAncestorOf(probed);
+                layer.IsHitTestVisible = false;
+                coreOrb.IsHitTestVisible = true;                Check(probeFindsSatellite && Reach(Providers.Grok) < 50 && atCentre != null && coreOrb.IsAncestorOf(atCentre) && atSatellite != null && coreOrb.IsAncestorOf(atSatellite),
+                    "Clicks and long presses on the orb must reach CoreOrb, also where a satellite passes over it.");
+            }
 
             // TrackedText lays out whole characters and lays them out again when the monitor's scale changes.
             var tracked = new TrackedText { Text = "\U0001F600A", FontSize = 12 };
@@ -501,6 +620,14 @@ internal static class Program
             Check(((System.Windows.Shapes.Shape)window.FindName("BezelTicks")).Stroke == Application.Current.Resources["EpErrDot"] && ((System.Windows.Shapes.Shape)window.FindName("BezelMajor")).Stroke == Application.Current.Resources["EpErrDot"]
                 && ((UIElement)window.FindName("BezelTicks")).Opacity == 0.5 && ((UIElement)window.FindName("BezelSweep")).Opacity == 0,
                 "A failed start must turn the bezel ticks rose at half strength.");
+            {
+                var errorActive = ((ProviderChannelItem)providerList.Items.Cast<ProviderChannelItem>().Single(i => i.IsActive)).Provider;
+                var errorHalo = (System.Windows.Shapes.Ellipse)Descendants((DependencyObject)window.FindName("SatelliteLayer")).OfType<Grid>().Single(g => (string?)g.Tag == errorActive).Children[0];
+                Check(((System.Windows.Shapes.Shape)window.FindName("OrbitOuterLine")).Stroke == Application.Current.Resources["EpErrDot"] && ((System.Windows.Shapes.Shape)window.FindName("OrbitInnerLine")).Stroke == Application.Current.Resources["EpErrDot"]
+                    && ((UIElement)window.FindName("OrbitOuter")).Opacity == 0.5 && ((RotateTransform)((UIElement)window.FindName("OrbitOuter")).RenderTransform).Angle == -24
+                    && errorHalo.Stroke == Application.Current.Resources["EpErrDot"] && errorHalo.Opacity == 0.6,
+                    "A failed start must hold the orbits still in rose and ring the active channel's satellite in rose.");
+            }
             typeof(MainWindow).GetField("startFailure", flags)!.SetValue(window, null);
             typeof(MainWindow).GetMethod("UpdateState", flags)!.Invoke(window, null);
             Check(((TrackedText)window.FindName("CoreStateLabel")).Text == "CORE · OFFLINE" && ((UIElement)window.FindName("OrbFault")).Opacity == 0 && ((UIElement)window.FindName("OrbOff")).Opacity == 1, "Clearing the failure must return the orb to its stopped look.");
@@ -543,6 +670,13 @@ internal static class Program
                     && providerList.SelectedIndex == 4 && ((TrackedText)window.FindName("ChannelTag")).Text == "CHANNEL 05 /06",
                     "Dropping must save the order, renumber the rows, keep each chip's colour with its channel and keep the active channel.");
                 Check(containers.All(c => !(c.RenderTransform is TranslateTransform { Y: not 0 })), "Dropping must clear the drag offsets.");
+                {
+                    // Satellites keep their seats whatever the list order: the colour and the place follow the channel.
+                    var seated = Descendants((DependencyObject)window.FindName("SatelliteLayer")).OfType<Grid>().Where(g => g.Tag is string).ToDictionary(g => (string)g.Tag, g => ((FrameworkElement)g.Parent).Name);
+                    Check(seated[Providers.Qingyan] == "SatelliteInner" && seated[Providers.Grok] == "SatelliteMid" && seated[Providers.DeepSeek] == "SatelliteOuter" && seated[Providers.DeepAi] == "SatelliteInner"
+                        && ((System.Windows.Shapes.Ellipse)Descendants((DependencyObject)window.FindName("SatelliteLayer")).OfType<Grid>().Single(g => (string?)g.Tag == Providers.Qingyan).Children[1]).Width == 9,
+                        "Reordering the list must not move any satellite.");
+                }
                 // Esc cancels a drag wherever the focus is: the rows go back and nothing is saved.
                 var beforeEsc = ((Settings)settingsField.GetValue(window)!).ProviderOrder.ToArray();
                 Layout();
@@ -787,7 +921,7 @@ internal static class Program
                 typeof(MainWindow).GetMethod("ShowCopyButtonFeedback", flags)!.Invoke(window, new object[] { copyKeyBtn, 25 });
                 typeof(MainWindow).GetMethod("ShowCopyButtonFeedback", flags)!.Invoke(window, new object[] { copyKeyBtn, 25 });
                 var flush = new System.Windows.Threading.DispatcherFrame();
-                var waitTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(80) };
+                var waitTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(60) };
                 waitTimer.Tick += (_, _) => { waitTimer.Stop(); flush.Continue = false; };
                 waitTimer.Start();
                 System.Windows.Threading.Dispatcher.PushFrame(flush);
@@ -982,13 +1116,18 @@ internal static class Program
                 pages.SelectedIndex = 0;
                 root.Measure(new Size(1080, 740)); root.Arrange(new Rect(0, 0, 1080, 740)); root.UpdateLayout();
                 Check(((TrackedText)window.FindName("CoreStateLabel")).Text == "CORE · ONLINE" && ((UIElement)window.FindName("OrbOff")).Opacity == 0
-                    && ((UIElement)window.FindName("CoreHalo")).Opacity == 1 && motion.Loops.Count(l => l.IsWanted) == 6,
-                    "A running service must light the orb and want its breathing, ring, scope and status-light loops besides the background silk.");
+                    && ((UIElement)window.FindName("CoreHalo")).Opacity == 1 && motion.Loops.Count(l => l.IsWanted) == 8,
+                    "A running service must light the orb and want its breathing, three orbits, scope and status-light loops besides the background silk.");
                 // Hidden windows skip the sweep and show its end: every tick lit, resting at half strength over ticks at 0.6.
                 var sweepTicks = (DependencyProperty)typeof(MainWindow).GetField("SweepTicksProperty", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
                 Check(((UIElement)window.FindName("BezelTicks")).Opacity == 0.6 && ((UIElement)window.FindName("BezelSweep")).Opacity == 0.5 && (int)window.GetValue(sweepTicks) == 60
                     && ((System.Windows.Shapes.Shape)window.FindName("BezelTicks")).Stroke == Application.Current.Resources["EpTick"],
                     "A running service must keep the bezel lit.");
+                var runningActive = providerList.Items.Cast<ProviderChannelItem>().Single(i => i.IsActive).Provider;
+                var runningHalo = (System.Windows.Shapes.Ellipse)Descendants((DependencyObject)window.FindName("SatelliteLayer")).OfType<Grid>().Single(g => (string?)g.Tag == runningActive).Children[0];
+                Check(((UIElement)window.FindName("OrbitOuter")).Opacity == 1 && ((UIElement)window.FindName("OrbitInner")).Opacity == 1 && ((UIElement)window.FindName("SatelliteLayer")).Opacity == 1
+                    && runningHalo.Opacity == 0.6 && runningHalo.Stroke == Chip(runningActive) && ((System.Windows.Shapes.Shape)window.FindName("OrbitOuterLine")).Stroke == Application.Current.Resources["EpOrbit"],
+                    "A running service must show the orbits in full and ring the active channel's satellite in its colour.");
                 // The list while running (§5.3): the active row is live, the others dim, and the badge and hint say why.
                 var live = providerList.Items.Cast<ProviderChannelItem>().Single(i => i.IsActive);
                 var liveRow = (FrameworkElement)providerList.ItemContainerGenerator.ContainerFromItem(live);
@@ -1030,6 +1169,8 @@ internal static class Program
                 Check(motion.Loops.Where(l => l.IsWanted && l.FrameRate != 5).All(l => l.IsHeld && !l.IsRunning) && dots.All(d => !d.HasAnimatedProperties)
                     && motion.Loops.Where(l => l.FrameRate == 5).All(l => !l.IsHeld && l.IsRunning),
                     "Loops and request dots on the first page must rest while another page is shown, the window's silk must not.");
+                Check(new[] { "orbitOuterLoop", "orbitInnerLoop", "spinLoop" }.Select(n => (MotionLoop)typeof(MainWindow).GetField(n, flags)!.GetValue(window)!).All(l => l.IsWanted && l.IsHeld && !l.IsRunning),
+                    "The three orbits must rest while another page is shown.");
                 pages.SelectedIndex = 0;
                 Check(motion.Loops.Where(l => l.IsWanted).All(l => !l.IsHeld && l.IsRunning), "Returning to the first page must resume its loops.");
                 simulate.Invoke(motion, new object[] { false, false, SystemParameters.ClientAreaAnimation });
@@ -1064,6 +1205,9 @@ internal static class Program
                 Check(ServiceStateOf() == ServiceVisual.Stopped, "Releasing a completed long press must not restart the service.");
                 Check(((TrackedText)window.FindName("CoreStateLabel")).Text == "CORE · OFFLINE" && ((UIElement)window.FindName("OrbOff")).Opacity == 1 && motion.Loops.Count(l => l.IsWanted) == 2 && motion.Loops.Where(l => l.IsWanted).All(l => l.FrameRate == 5),
                     "A stopped service must grey the orb and stop every loop but the slow background silk.");
+                Check(new[] { ("OrbitOuter", -24.0), ("OrbitMid", 38.0), ("OrbitInner", 90.0) }.All(o => ((RotateTransform)((UIElement)window.FindName(o.Item1)).RenderTransform).Angle == o.Item2)
+                    && Descendants((DependencyObject)window.FindName("SatelliteLayer")).OfType<Grid>().Where(g => g.Tag is string).All(g => g.Children[0].Opacity == 0),
+                    "A stopped service must bring the orbits back to their tilts and take the halo off.");
             }
             Check(SavedDesired() == false && ((TextBlock)window.FindName("ServiceStatus")).Text == "已停止", "Stopping the service must be remembered.");
             Check(ServiceStateOf() == ServiceVisual.Stopped && VisualStateName() == "ServiceStopped", "A stopped service must switch the window back to its stopped state.");
@@ -1152,6 +1296,91 @@ internal static class Program
         Measure("hidden to the tray, service running");
         Pump((Task)typeof(MainWindow).GetMethod("StopServiceAsync", flags)!.Invoke(window, null)!);
     }
+    // Records the stage (core card and channel list) of a shown window at about 12 frames a second while a fixture Grok
+    // gateway starts, serves a few fixture request pulses, stops, and a start then fails. The window sits off screen; the
+    // frames come from its own visual tree, so the animations run on their real clocks. Writes frame-NNNN.png.
+    private static void Record(MainWindow window, string directory, bool dark)
+    {
+        var flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        void Call(string method, params object[] parameters) => typeof(MainWindow).GetMethod(method, flags)!.Invoke(window, parameters);
+        Directory.CreateDirectory(directory);
+        foreach (var old in Directory.EnumerateFiles(directory, "frame-*.png")) File.Delete(old);
+        SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext());
+        int frames = 0;
+        var root = (FrameworkElement)window.Content;
+        var stage = (FrameworkElement)window.FindName("Stage");
+        var capture = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(60) };
+        capture.Tick += (_, _) =>
+        {
+            // Only the stage, over the window's own background (a Mica window leaves its root transparent).
+            var bounds = stage.TransformToAncestor(root).TransformBounds(new Rect(stage.RenderSize));
+            var plate = new DrawingVisual();
+            using (var context = plate.RenderOpen())
+            {
+                context.DrawRectangle((Brush)Application.Current.Resources["EpWindowBg"], null, new Rect(-bounds.X, -bounds.Y, root.ActualWidth, root.ActualHeight));
+                context.DrawRectangle(new VisualBrush(stage) { ViewboxUnits = BrushMappingMode.Absolute, Viewbox = new Rect(stage.RenderSize), Stretch = Stretch.Fill }, null, new Rect(bounds.Size));
+            }
+            var crop = new RenderTargetBitmap((int)bounds.Width, (int)bounds.Height, 96, 96, PixelFormats.Pbgra32);
+            crop.Render(plate);
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(crop));
+            using var file = File.Create(Path.Combine(directory, $"frame-{frames++:0000}.png"));
+            encoder.Save(file);
+        };
+        void Wait(double seconds)
+        {
+            var frame = new System.Windows.Threading.DispatcherFrame();
+            var stop = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(seconds) };
+            stop.Tick += (_, _) => { stop.Stop(); frame.Continue = false; };
+            stop.Start();
+            System.Windows.Threading.Dispatcher.PushFrame(frame);
+        }
+        void Pump(Task task)
+        {
+            var frame = new System.Windows.Threading.DispatcherFrame();
+            task.ContinueWith(_ => frame.Continue = false, TaskScheduler.Default);
+            System.Windows.Threading.Dispatcher.PushFrame(frame);
+            task.GetAwaiter().GetResult();
+        }
+        typeof(MainWindow).GetField("initializeStarted", flags)!.SetValue(window, true);
+        int port; { var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0); probe.Start(); port = ((System.Net.IPEndPoint)probe.LocalEndpoint).Port; probe.Stop(); }
+        typeof(MainWindow).GetField("settings", flags)!.SetValue(window, new Settings
+        {
+            Provider = Providers.Grok, Port = port, DarkTheme = dark,
+            Accounts =
+            [
+                new Account { Provider = Providers.Grok, Name = "Grok fixture", AccessToken = "fixture-access-only", RefreshToken = "fixture-refresh-only", TokenExpiresAt = DateTimeOffset.UtcNow.AddDays(1).ToUnixTimeSeconds() },
+                new Account { Provider = Providers.DeepSeek, Name = "DeepSeek fixture", Login = "fixture@example.test", Password = "fixture-password" },
+                new Account { Provider = Providers.Qingyan, Name = "清言 fixture", RefreshToken = "fixture-only-refresh-token" }
+            ]
+        });
+        foreach (var method in new[] { "ApplyCurrentTheme", "LoadSettings", "LoadAccounts", "ResetAccount", "UpdateState" }) Call(method);
+        window.WindowStartupLocation = WindowStartupLocation.Manual;
+        window.Left = -4000; window.Top = 0; window.Width = 1080; window.Height = 740;
+        window.ShowActivated = false;
+        window.Show();
+        Call("SelectPage", 0);
+        Wait(1.5);
+        capture.Start();
+        Wait(1.2);
+        Pump((Task)typeof(MainWindow).GetMethod("StartServiceAsync", flags)!.Invoke(window, new object[] { false, 0 })!);
+        Call("ShowCounts", 1284L, 1261L, 23L);
+        Wait(1.5);
+        Call("RequestPulse", 4, 0);
+        Wait(2.5);
+        Call("RequestPulse", 3, 1);
+        Wait(3);
+        Pump((Task)typeof(MainWindow).GetMethod("StopServiceAsync", flags)!.Invoke(window, null)!);
+        Call("ShowCounts", 0L, 0L, 0L);
+        Wait(2);
+        typeof(MainWindow).GetField("startFailure", flags)!.SetValue(window, "fixture failure");
+        Call("UpdateState");
+        Wait(2);
+        capture.Stop();
+        Console.WriteLine($"RECORD: {frames} frames in {directory}");
+        window.Hide();
+    }
+
     // Renders the window in each service state with fictitious accounts. Starting, stopping and failure are set
     // through the window's own fields; running is real: a local Grok gateway with an unexpired fixture token,
     // which never contacts upstream. The counters shown while running are fixture numbers.
@@ -1269,6 +1498,8 @@ internal static class Program
         for (var parent = VisualTreeHelper.GetParent(node); parent != null; parent = VisualTreeHelper.GetParent(parent))
             yield return parent;
     }
+
+    private static Brush Chip(string provider) => new ProviderChannelItem(provider, provider, 0, false).ChipBrush;
 
     private static Color Argb(uint value) => Color.FromArgb((byte)(value >> 24), (byte)(value >> 16), (byte)(value >> 8), (byte)value);
 

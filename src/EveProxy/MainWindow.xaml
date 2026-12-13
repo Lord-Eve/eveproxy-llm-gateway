@@ -255,11 +255,26 @@
                           <!-- Numerals above and below the orb only; at the sides they would meet the counters. -->
                           <local:EngravedText x:Name="BezelLabelTop" Text="00" Canvas.Left="78" Width="24" TextAlignment="Center" FontFamily="{StaticResource EpFontMono}" FontSize="{StaticResource EpSizeLabel}" Foreground="{DynamicResource EpTertiary}" />
                           <local:EngravedText x:Name="BezelLabelBottom" Text="30" Canvas.Left="78" Canvas.Top="184" Width="24" TextAlignment="Center" FontFamily="{StaticResource EpFontMono}" FontSize="{StaticResource EpSizeLabel}" Foreground="{DynamicResource EpTertiary}" />
-                          <Ellipse x:Name="CoreRing" Canvas.Left="15" Canvas.Top="25" Width="150" Height="150" Stroke="{DynamicResource EpRing}" StrokeThickness="1" StrokeDashArray="4 3" Opacity="0.4" RenderTransformOrigin="0.5,0.5" IsHitTestVisible="False">
-                            <Ellipse.RenderTransform>
-                              <RotateTransform />
-                            </Ellipse.RenderTransform>
-                          </Ellipse>
+                          <!-- Three orbits (v3 §5.2), centred on the orb and tilted; each turns rigidly in the plane by its
+                               canvas's RotateTransform, whose resting angle is the tilt. The middle one is the v2 dashed ring. -->
+                          <Canvas x:Name="OrbitOuter" Canvas.Left="20" Canvas.Top="78" Width="140" Height="44" RenderTransformOrigin="0.5,0.5" Opacity="0.35" IsHitTestVisible="False">
+                            <Canvas.RenderTransform>
+                              <RotateTransform Angle="-24" />
+                            </Canvas.RenderTransform>
+                            <Ellipse x:Name="OrbitOuterLine" Width="140" Height="44" Stroke="{DynamicResource EpOrbit}" StrokeThickness="1" />
+                          </Canvas>
+                          <Canvas x:Name="OrbitMid" Canvas.Left="26" Canvas.Top="70" Width="128" Height="60" RenderTransformOrigin="0.5,0.5" IsHitTestVisible="False">
+                            <Canvas.RenderTransform>
+                              <RotateTransform Angle="38" />
+                            </Canvas.RenderTransform>
+                            <Ellipse x:Name="CoreRing" Width="128" Height="60" Stroke="{DynamicResource EpRing}" StrokeThickness="1" StrokeDashArray="4 3" Opacity="0.4" IsHitTestVisible="False" />
+                          </Canvas>
+                          <Canvas x:Name="OrbitInner" Canvas.Left="32" Canvas.Top="88" Width="116" Height="24" RenderTransformOrigin="0.5,0.5" Opacity="0.35" IsHitTestVisible="False">
+                            <Canvas.RenderTransform>
+                              <RotateTransform Angle="90" />
+                            </Canvas.RenderTransform>
+                            <Ellipse x:Name="OrbitInnerLine" Width="116" Height="24" Stroke="{DynamicResource EpOrbitSoft}" StrokeThickness="0.8" />
+                          </Canvas>
                           <!-- Long-press progress: dash lengths are in stroke widths, 126 × 3 px covers the 117 px circle once. -->
                           <Ellipse x:Name="CorePressRing" Canvas.Left="30" Canvas.Top="40" Width="120" Height="120" Stroke="{DynamicResource EpStopIcon}" StrokeThickness="3" StrokeDashCap="Round" StrokeDashArray="126 126" StrokeDashOffset="126" RenderTransformOrigin="0.5,0.5" Visibility="Collapsed" IsHitTestVisible="False">
                             <Ellipse.RenderTransform>
@@ -280,6 +295,14 @@
                             <Ellipse x:Name="OrbDim" Fill="#000000" Opacity="0" />
                             <Ellipse Fill="{DynamicResource EpOrbShade}" />
                           </Grid>
+                          <!-- Satellites (v3 §5.3): one per channel, at the ends of its orbit's axes; each frame shares its orbit's
+                               turn. They lie over the orb: the outer and inner ones never cross it, and the middle ones fade out
+                               while they pass behind it. Filled in code; turning, so not rounded to whole pixels. -->
+                          <Canvas x:Name="SatelliteLayer" IsHitTestVisible="False" UseLayoutRounding="False">
+                            <Canvas x:Name="SatelliteOuter" Canvas.Left="20" Canvas.Top="78" Width="140" Height="44" RenderTransformOrigin="0.5,0.5" />
+                            <Canvas x:Name="SatelliteMid" Canvas.Left="26" Canvas.Top="70" Width="128" Height="60" RenderTransformOrigin="0.5,0.5" />
+                            <Canvas x:Name="SatelliteInner" Canvas.Left="32" Canvas.Top="88" Width="116" Height="24" RenderTransformOrigin="0.5,0.5" />
+                          </Canvas>
                           <Button x:Name="CoreOrb" Canvas.Left="40" Canvas.Top="50" Width="100" Height="100" Style="{StaticResource EpOrbBtn}" AutomationProperties.Name="核心光球：单击启动服务" Click="CoreOrb_Click" PreviewMouseLeftButtonDown="CoreOrb_PreviewMouseLeftButtonDown" />
                         </Canvas>
                         <StackPanel Margin="186,18,16,0" VerticalAlignment="Top">
