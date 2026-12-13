@@ -135,7 +135,7 @@ public partial class MainWindow
 
     private void HoldStageLoops()
     {
-        foreach (var loop in new[] { breatheLoop, breatheFastLoop, spinLoop, spinFastLoop, scopeLoop, liveDotLoop })
+        foreach (var loop in new[] { breatheLoop, breatheFastLoop, spinLoop, spinFastLoop, orbitOuterLoop, orbitInnerLoop, scopeLoop, liveDotLoop })
             loop?.Hold(!StageShown);
     }
 

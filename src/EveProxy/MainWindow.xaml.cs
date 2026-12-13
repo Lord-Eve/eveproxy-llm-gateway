@@ -227,6 +227,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             var active = items.FirstOrDefault(i => i.IsActive) ?? items[0];
             ProviderBox.SelectedItem = active;
             ChannelTag.Text = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"CHANNEL {active.Position:00} /{items.Length:00}");
+            UpdateSatellites(items);
             liveLoopsPending = true;
         }
         finally { loadingProvider = prev; }

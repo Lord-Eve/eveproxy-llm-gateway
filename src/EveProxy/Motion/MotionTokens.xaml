@@ -27,6 +27,10 @@
   <Duration x:Key="Dur.Breathe.Booting">0:0:0.9</Duration>
   <Duration x:Key="Dur.Ring.Running">0:1:0</Duration>
   <Duration x:Key="Dur.Ring.Booting">0:0:6</Duration>
+  <!-- v3 armillary orbits (docs/work-orders/eveproxy-visual-redesign-v3.md §5.2): the outer turns slowly clockwise, the
+       inner faster the other way; the middle one is the ring above. -->
+  <Duration x:Key="Dur.Orbit.Outer">0:2:20</Duration>
+  <Duration x:Key="Dur.Orbit.Inner">0:0:24</Duration>
   <Duration x:Key="Dur.Scope">0:0:1.8</Duration>
   <Duration x:Key="Dur.Blink">0:0:1.4</Duration>
   <Duration x:Key="Dur.Pulse.Rise">0:0:1.1</Duration>

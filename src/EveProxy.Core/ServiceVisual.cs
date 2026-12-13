@@ -48,15 +48,17 @@ public sealed record CoreLook(
 }
 
 // The armillary decoration round the orb (v3 §6): tick opacity and brushes, and the opacity the start sweep rests at
-// once it has lit the bezel (0: the sweep is not shown). The sweep plays once when a start begins.
-public sealed record ArmillaryLook(double Ticks, string TickBrush, string MajorBrush, double Sweep)
+// once it has lit the bezel (0: the sweep is not shown; it plays once when a start begins); the outer and inner orbits'
+// opacity and whether they turn (the middle one is the core ring, which CoreLook drives); the satellites' opacity and
+// whether the active channel's satellite wears its halo. Fault draws the orbits and that halo in rose.
+public sealed record ArmillaryLook(double Ticks, string TickBrush, string MajorBrush, double Sweep, double Orbits, bool Turn, double Satellites, bool Halo, bool Fault)
 {
     public static ArmillaryLook Of(ServiceVisual visual) => visual switch
     {
-        ServiceVisual.Starting => new(0.35, "EpTick", "EpTickMajor", 0.5),
-        ServiceVisual.Running => new(0.6, "EpTick", "EpTickMajor", 0.5),
-        ServiceVisual.Error => new(0.5, "EpErrDot", "EpErrDot", 0),
-        _ => new(0.35, "EpTick", "EpTickMajor", 0)
+        ServiceVisual.Starting => new(0.35, "EpTick", "EpTickMajor", 0.5, Orbits: 1, Turn: true, Satellites: 1, Halo: true, Fault: false),
+        ServiceVisual.Running => new(0.6, "EpTick", "EpTickMajor", 0.5, Orbits: 1, Turn: true, Satellites: 1, Halo: true, Fault: false),
+        ServiceVisual.Error => new(0.5, "EpErrDot", "EpErrDot", 0, Orbits: 0.5, Turn: false, Satellites: 1, Halo: true, Fault: true),
+        _ => new(0.35, "EpTick", "EpTickMajor", 0, Orbits: 0.35, Turn: false, Satellites: 0.45, Halo: false, Fault: false)
     };
 }
 

@@ -519,6 +519,14 @@ Check(armillary[ServiceVisual.Stopped] is { Ticks: 0.35, Sweep: 0, TickBrush: "E
     "Stopped and stopping must dim the bezel ticks and hide the sweep.");
 Check(armillary[ServiceVisual.Starting] is { Sweep: 0.5 } && armillary[ServiceVisual.Running] is { Ticks: 0.6, Sweep: 0.5, TickBrush: "EpTick" }, "Starting must light the bezel and running keep it lit.");
 Check(armillary[ServiceVisual.Error] is { Ticks: 0.5, Sweep: 0, TickBrush: "EpErrDot", MajorBrush: "EpErrDot" }, "A failed start must turn the bezel ticks rose at half strength.");
+// Orbits and satellites: still and faint when stopped, turning while the service starts or runs; a failed start keeps
+// them still with rose orbits and a rose halo on the active channel's satellite.
+Check(armillary[ServiceVisual.Stopped] is { Orbits: 0.35, Turn: false, Satellites: 0.45, Halo: false, Fault: false } && armillary[ServiceVisual.Stopping] is { Orbits: 0.35, Turn: false, Satellites: 0.45, Halo: false },
+    "Stopped and stopping must rest the orbits and dim the satellites without a halo.");
+Check(armillary[ServiceVisual.Starting] is { Orbits: 1, Turn: true, Satellites: 1, Halo: true } && armillary[ServiceVisual.Running] is { Orbits: 1, Turn: true, Satellites: 1, Halo: true, Fault: false },
+    "Starting and running must turn the orbits and ring the active channel's satellite.");
+Check(armillary[ServiceVisual.Error] is { Orbits: 0.5, Turn: false, Halo: true, Fault: true }, "A failed start must hold the orbits still in rose and ring the active satellite in rose.");
+Check(armillary.All(pair => pair.Value.Turn == CoreLook.Of(pair.Key) is { Spin: true } or { SpinFast: true }), "The outer and inner orbits must turn exactly when the core ring does.");
 
 // Counter bars: full request bar once anything was asked, shares for the others with a 2% floor.
 Check(CountBars.Of(0, 0, 0) == (0, 0, 0), "Without requests all bars must be empty.");
