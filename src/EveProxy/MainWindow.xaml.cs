@@ -58,6 +58,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         Motion = new MotionHost(this);
         InitializeCore();
         InitializeChannels();
+        InitializeStarfield();
         FitToWorkArea();
         ApplyCurrentTheme();
         LoadSettings();
@@ -177,6 +178,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         ThemeIcon.Symbol = settings.DarkTheme ? Wpf.Ui.Controls.SymbolRegular.WeatherSunny24 : Wpf.Ui.Controls.SymbolRegular.WeatherMoon24;
         // The button names the theme it switches to.
         ThemeLabel.Text = ThemePalette.Name(!settings.DarkTheme);
+        // The stars are already faint in the day theme (400 at 35%); the layer dims them further (v3 §5.5).
+        StarLayer.Opacity = settings.DarkTheme ? 1 : 0.6;
     }
 
     private void ToggleTheme_Click(object sender, RoutedEventArgs e)

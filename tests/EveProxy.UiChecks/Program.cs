@@ -310,11 +310,59 @@ internal static class Program
         {
             // The background silk (§8) drifts from the start, at 5 frames a second, and like every loop waits for a visible window.
             var windowMotion = (MotionHost)typeof(MainWindow).GetProperty("Motion", flags)!.GetValue(window)!;
-            var silk = windowMotion.Loops.Where(l => l.FrameRate == 5).ToArray();
-            Check(silk.Length == 2 && silk.All(l => l.IsWanted && !l.IsRunning) && window.UseLayoutRounding, "Both silk spots must be wanted at 5 fps and wait while the window is hidden; layout must round to whole pixels.");
+            // The star twinkle (v3 §5.5) is the third 5 fps loop; the loops are told apart by the element they animate.
+            var slow = windowMotion.Loops.Where(l => l.FrameRate == 5).ToArray();
+            object ScopeOf(MotionLoop l) => typeof(MotionLoop).GetField("scope", flags)!.GetValue(l)!;
+            var silk = slow.Where(l => ScopeOf(l) == window.FindName("SilkA") || ScopeOf(l) == window.FindName("SilkB")).ToArray();
+            var twinkle = slow.Where(l => ScopeOf(l) == window.FindName("StarLayer")).ToArray();
+            Check(slow.Length == 3 && silk.Length == 2 && twinkle.Length == 1 && slow.All(l => l.IsWanted && !l.IsRunning) && window.UseLayoutRounding,
+                "Both silk spots and the star twinkle must be wanted at 5 fps and wait while the window is hidden; layout must round to whole pixels.");
             // Each token is the whole there-and-back period, so one leg of the alternating drift takes half of it.
             var silkLegs = silk.Select(l => ((System.Windows.Media.Animation.Storyboard)typeof(MotionLoop).GetField("storyboard", flags)!.GetValue(l)!).Children[0].Duration.TimeSpan.TotalSeconds).OrderBy(s => s).ToArray();
             Check(silkLegs.SequenceEqual(new[] { 20.0, 28.0 }), "The silk must take 40 s and 56 s for a full drift there and back.");
+            {
+                // Starfield (v3 §5.5): about forty stars from a fixed seed just above the silk, three constellations of
+                // three or four stars, five twinkling 0.25 ↔ 0.9 over 4 s with staggered starts.
+                var starLayer = (Canvas)window.FindName("StarLayer");
+                var still = (Canvas)window.FindName("StarFieldStill");
+                var twinkling = (Canvas)window.FindName("StarFieldTwinkle");
+                var sky = Descendants(starLayer).OfType<System.Windows.Shapes.Ellipse>().ToArray();
+                var lines = still.Children.OfType<System.Windows.Shapes.Polyline>().ToArray();
+                var shell = (Panel)starLayer.Parent;
+                Check(!starLayer.IsHitTestVisible && starLayer.ClipToBounds && Grid.GetRowSpan(starLayer) == 4 && shell.Children.IndexOf(starLayer) == shell.Children.IndexOf((UIElement)window.FindName("SilkLayer")) + 1
+                    && System.Windows.Automation.Peers.UIElementAutomationPeer.CreatePeerForElement(starLayer) == null
+                    && sky.Length is >= 36 and <= 44 && sky.All(s => s.Width is >= 1.6 and <= 2.4 && s.Fill == Application.Current.Resources["EpStar"]) && twinkling.Children.Count == 5
+                    && lines.Length == 3 && lines.All(l => l.Points.Count is 3 or 4 && l.StrokeThickness == 0.8 && l.Stroke == Application.Current.Resources["EpConstellation"]) && still.CacheMode is BitmapCache,
+                    "The starfield must hold about forty small stars, three constellation lines and five twinkling stars, cached where still and never hit-tested.");
+                var board = (System.Windows.Media.Animation.Storyboard)typeof(MotionLoop).GetField("storyboard", flags)!.GetValue(twinkle[0])!;
+                var twinkles = board.Children.Cast<System.Windows.Media.Animation.DoubleAnimation>().ToArray();
+                Check(twinkles.Length == 5 && twinkles.All(a => a.From == 0.25 && a.To == 0.9 && a.Duration.TimeSpan.TotalSeconds * 2 == 4 && a.AutoReverse)
+                    && twinkles.Select(a => a.BeginTime!.Value.TotalSeconds).Distinct().Count() == 5, "Five stars must twinkle between 0.25 and 0.9 over 4 s, each starting at its own time.");
+                var plot = typeof(MainWindow).GetMethod("PlotSky", BindingFlags.Static | BindingFlags.NonPublic)!;
+                var again = plot.Invoke(null, null)!;
+                var stars = (System.Collections.IEnumerable)typeof(MainWindow).GetProperty("Stars", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+                Check(((System.Collections.IEnumerable)again.GetType().GetField("Item1")!.GetValue(again)!).Cast<object>().SequenceEqual(stars.Cast<object>()),
+                    "The sky must come from a fixed seed: every start places the same stars.");
+                // Stars keep off the core card and the detail panel, and stay in the window at the minimum size too.
+                var detail = (FrameworkElement)((FrameworkElement)((FrameworkElement)window.FindName("DetailCorners")).Parent).Parent;
+                var card = (FrameworkElement)window.FindName("CoreCard");
+                foreach (var (width, height) in new[] { (1080.0, 740.0), (920.0, 560.0) })
+                {
+                    root.Measure(new Size(width, height)); root.Arrange(new Rect(0, 0, width, height)); root.UpdateLayout();
+                    Rect Bounds(FrameworkElement e) => e.TransformToVisual(starLayer).TransformBounds(new Rect(e.RenderSize));
+                    var centres = sky.Select(s => new Point(Canvas.GetLeft(s) + s.Width / 2, Canvas.GetTop(s) + s.Height / 2)).ToArray();
+                    Check(centres.All(c => c.X > 0 && c.X < width && c.Y > 0 && c.Y < height && !Bounds(card).Contains(c) && !Bounds(detail).Contains(c)),
+                        $"At {width} × {height} every star must stay in the window and off the core card and the detail panel.");
+                }
+                root.Measure(new Size(1080, 740)); root.Arrange(new Rect(0, 0, 1080, 740)); root.UpdateLayout();
+                // The day theme dims the whole layer to 0.6; the night theme shows it in full, in its own star colour.
+                bool wasDark = ((Settings)typeof(MainWindow).GetField("settings", flags)!.GetValue(window)!).DarkTheme;
+                double dayOpacity = starLayer.Opacity;
+                typeof(MainWindow).GetMethod("ToggleTheme_Click", flags)!.Invoke(window, new object[] { window, new RoutedEventArgs() });
+                bool night = starLayer.Opacity == 1 && ((SolidColorBrush)sky[0].Fill).Color == Argb(0xFFDBEAFE) && ((SolidColorBrush)lines[0].Stroke).Color == Argb(0x2493C5FD);
+                typeof(MainWindow).GetMethod("ToggleTheme_Click", flags)!.Invoke(window, new object[] { window, new RoutedEventArgs() });
+                Check(!wasDark && dayOpacity == 0.6 && night && starLayer.Opacity == 0.6 && ((SolidColorBrush)sky[0].Fill).Color == Argb(0x5960A5FA), "The stars must dim to 0.6 in the day theme and follow the theme's colours.");
+            }
             // The stage keeps the factor it measured with: rounded to whole pixels, its fixed-width child is never clipped.
             foreach (double viewport in new[] { 300.0, 376.0, 400.3, 473.6, 501.7, 560.0, 591.4 })
             {
@@ -1116,8 +1164,8 @@ internal static class Program
                 pages.SelectedIndex = 0;
                 root.Measure(new Size(1080, 740)); root.Arrange(new Rect(0, 0, 1080, 740)); root.UpdateLayout();
                 Check(((TrackedText)window.FindName("CoreStateLabel")).Text == "CORE · ONLINE" && ((UIElement)window.FindName("OrbOff")).Opacity == 0
-                    && ((UIElement)window.FindName("CoreHalo")).Opacity == 1 && motion.Loops.Count(l => l.IsWanted) == 8,
-                    "A running service must light the orb and want its breathing, three orbits, scope and status-light loops besides the background silk.");
+                    && ((UIElement)window.FindName("CoreHalo")).Opacity == 1 && motion.Loops.Count(l => l.IsWanted) == 9,
+                    "A running service must light the orb and want its breathing, three orbits, scope and status-light loops besides the background silk and stars.");
                 // Hidden windows skip the sweep and show its end: every tick lit, resting at half strength over ticks at 0.6.
                 var sweepTicks = (DependencyProperty)typeof(MainWindow).GetField("SweepTicksProperty", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
                 Check(((UIElement)window.FindName("BezelTicks")).Opacity == 0.6 && ((UIElement)window.FindName("BezelSweep")).Opacity == 0.5 && (int)window.GetValue(sweepTicks) == 60
@@ -1154,6 +1202,14 @@ internal static class Program
                 var pulseColor = ((SolidColorBrush)Application.Current.Resources["EpPulse"]!).Color;
                 Check(dots.Count(d => d.HasAnimatedProperties) == 6 && dots.Take(6).All(d => d.HasAnimatedProperties) && DotColor(5) == failColor && DotColor(0) == pulseColor,
                     "A poll with requests must send at most six dots, the failed one last in rose.");
+                // Each dot trails a comet tail (v3 §5.6): 14 × 2, rounded, hanging below the dot and fading from its colour at 60%.
+                System.Windows.Media.LinearGradientBrush TailOf(int i) => (System.Windows.Media.LinearGradientBrush)((System.Windows.Shapes.Shape)dots[i].Children[2]).Fill;
+                Color Faded(Color c, double share) => Color.FromArgb((byte)Math.Round(c.A * share), c.R, c.G, c.B);
+                var cometTail = (System.Windows.Shapes.Rectangle)dots[0].Children[2];
+                Check(dots.All(d => d.Children.Count == 3 && !d.ClipToBounds) && cometTail is { Width: 2, Height: 14, RadiusX: 1, VerticalAlignment: VerticalAlignment.Top } && ((TranslateTransform)cometTail.RenderTransform).Y == 9
+                    && TailOf(0).GradientStops[0].Color == Faded(pulseColor, 0.6) && TailOf(0).GradientStops[1].Color.A == 0 && TailOf(0).EndPoint.Y > TailOf(0).StartPoint.Y && TailOf(0).IsFrozen
+                    && TailOf(5).GradientStops[0].Color == Faded(failColor, 0.6),
+                    "Request dots must trail a 14 px comet tail fading downwards from their colour, rose for a failure.");
                 // The next poll comes while the last dots still climb: it takes fresh dots and leaves those alone.
                 typeof(MainWindow).GetMethod("RequestPulse", flags)!.Invoke(window, new object[] { 2, 1 });
                 Check(dots.Length == 12 && dots.Count(d => d.HasAnimatedProperties) == 8 && DotColor(5) == failColor && DotColor(6) == pulseColor && DotColor(7) == failColor,
@@ -1171,6 +1227,7 @@ internal static class Program
                     "Loops and request dots on the first page must rest while another page is shown, the window's silk must not.");
                 Check(new[] { "orbitOuterLoop", "orbitInnerLoop", "spinLoop" }.Select(n => (MotionLoop)typeof(MainWindow).GetField(n, flags)!.GetValue(window)!).All(l => l.IsWanted && l.IsHeld && !l.IsRunning),
                     "The three orbits must rest while another page is shown.");
+                Check(((MotionLoop)typeof(MainWindow).GetField("twinkleLoop", flags)!.GetValue(window)!) is { IsHeld: false, IsRunning: true }, "The stars belong to the whole window and must keep twinkling on other pages.");
                 pages.SelectedIndex = 0;
                 Check(motion.Loops.Where(l => l.IsWanted).All(l => !l.IsHeld && l.IsRunning), "Returning to the first page must resume its loops.");
                 simulate.Invoke(motion, new object[] { false, false, SystemParameters.ClientAreaAnimation });
@@ -1203,8 +1260,8 @@ internal static class Program
                 setPressed.Invoke(orb, new object[] { false });
                 typeof(MainWindow).GetMethod("CoreOrb_Click", flags)!.Invoke(window, new object[] { orb, new RoutedEventArgs() });
                 Check(ServiceStateOf() == ServiceVisual.Stopped, "Releasing a completed long press must not restart the service.");
-                Check(((TrackedText)window.FindName("CoreStateLabel")).Text == "CORE · OFFLINE" && ((UIElement)window.FindName("OrbOff")).Opacity == 1 && motion.Loops.Count(l => l.IsWanted) == 2 && motion.Loops.Where(l => l.IsWanted).All(l => l.FrameRate == 5),
-                    "A stopped service must grey the orb and stop every loop but the slow background silk.");
+                Check(((TrackedText)window.FindName("CoreStateLabel")).Text == "CORE · OFFLINE" && ((UIElement)window.FindName("OrbOff")).Opacity == 1 && motion.Loops.Count(l => l.IsWanted) == 3 && motion.Loops.Where(l => l.IsWanted).All(l => l.FrameRate == 5),
+                    "A stopped service must grey the orb and stop every loop but the slow background silk and star twinkle.");
                 Check(new[] { ("OrbitOuter", -24.0), ("OrbitMid", 38.0), ("OrbitInner", 90.0) }.All(o => ((RotateTransform)((UIElement)window.FindName(o.Item1)).RenderTransform).Angle == o.Item2)
                     && Descendants((DependencyObject)window.FindName("SatelliteLayer")).OfType<Grid>().Where(g => g.Tag is string).All(g => g.Children[0].Opacity == 0),
                     "A stopped service must bring the orbits back to their tilts and take the halo off.");
@@ -1465,7 +1522,7 @@ internal static class Program
         double bottom = Canvas.GetTop(node) + node.Height / 2;
         for (int k = 0; k < dots.Length; k++)
         {
-            foreach (var shape in dots[k].Children.OfType<System.Windows.Shapes.Shape>()) shape.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, k == 2 ? "EpPulseFail" : "EpPulse");
+            typeof(MainWindow).GetMethod("PaintPulse", flags)!.Invoke(window, new object[] { dots[k], k == 2 });
             ((TranslateTransform)dots[k].RenderTransform).Y = bottom - 7 - (bottom - 178) * (0.25 + 0.3 * k);
             dots[k].Opacity = 1;
         }

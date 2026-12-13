@@ -56,6 +56,12 @@ public partial class MainWindow
             var dot = new Grid { Width = 14, Height = 14, Opacity = 0, RenderTransform = lift };
             dot.Children.Add(new Ellipse { Opacity = 0.28 });
             dot.Children.Add(new Ellipse { Width = 6, Height = 6 });
+            // Comet tail (v3 §5.6): 14 long and 2 wide, from just inside the dot down past the grid, which does not clip.
+            dot.Children.Add(new Rectangle
+            {
+                Width = 2, Height = 14, RadiusX = 1, RadiusY = 1, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top,
+                RenderTransform = new TranslateTransform(0, 9)
+            });
             Canvas.SetLeft(dot, LineX - 7);
             PulseLayer.Children.Add(dot);
             pulseDots.Add((dot, lift));
@@ -192,8 +198,7 @@ public partial class MainWindow
         {
             var (dot, lift) = pulseDots[nextPulse];
             nextPulse = (nextPulse + 1) % pulseDots.Count;
-            string brush = k >= count - failed ? "EpPulseFail" : "EpPulse";
-            foreach (var shape in dot.Children.OfType<Shape>()) shape.SetResourceReference(Shape.FillProperty, brush);
+            PaintPulse(dot, failed: k >= count - failed);
             var begin = TimeSpan.FromSeconds(k * batch / count);
             var climb = new DoubleAnimation(lineRowY - 7, LineTop - 7, rise) { BeginTime = begin, FillBehavior = FillBehavior.Stop };
             var fade = new DoubleAnimationUsingKeyFrames { BeginTime = begin, Duration = rise, FillBehavior = FillBehavior.Stop };
@@ -208,6 +213,26 @@ public partial class MainWindow
             dot.BeginAnimation(OpacityProperty, fade);
         }
     }
+
+    // A request dot and its glow take the pulse colour (rose for a failure); the tail fades from that colour at 60% to
+    // nothing. Tail brushes are made once per colour and frozen.
+    private void PaintPulse(Grid dot, bool failed)
+    {
+        string key = failed ? "EpPulseFail" : "EpPulse";
+        ((Shape)dot.Children[0]).SetResourceReference(Shape.FillProperty, key);
+        ((Shape)dot.Children[1]).SetResourceReference(Shape.FillProperty, key);
+        var color = ((SolidColorBrush)FindResource(key)).Color;
+        if (!cometTails.TryGetValue(color, out var tail))
+        {
+            var head = Color.FromArgb((byte)Math.Round(color.A * 0.6), color.R, color.G, color.B);
+            tail = new LinearGradientBrush(head, Color.FromArgb(0, color.R, color.G, color.B), 90);
+            tail.Freeze();
+            cometTails[color] = tail;
+        }
+        ((Shape)dot.Children[2]).Fill = tail;
+    }
+
+    private readonly Dictionary<Color, LinearGradientBrush> cometTails = new();
 
     // --- Reordering -------------------------------------------------------------------------------------------
 
