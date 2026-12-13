@@ -539,6 +539,22 @@ internal static class Program
                 Check(settling && TurnOf("OrbitOuter").Angle == -24 && !TurnOf("OrbitOuter").HasAnimatedProperties
                     && SettleStart(300, -24) == -60 && SettleStart(100, -24) == 100 && SettleStart(-24 + 3 * 360 + 10, -24) == -14 && SettleStart(90 - 1000, 90) == 170,
                     "A stopping orbit must settle back to its tilt the shorter way round when shown, and jump there unseen.");
+                // Stopping → stopped: the orbits stopped turning one state earlier, so a settle under way must run on rather
+                // than restart from a standstill; with nobody watching it ends at once. (The test clock does not tick, so an
+                // orbit always reads as resting and a needless Settle would show up as the animation being cleared.)
+                {
+                    var applyOrbits = typeof(MainWindow).GetMethod("ApplyOrbits", flags)!;
+                    var applyCore = typeof(MainWindow).GetMethod("ApplyCoreVisual", flags)!;
+                    System.Windows.Media.Animation.DoubleAnimation UnderWay() => new(-60, -24, TimeSpan.FromSeconds(10));
+                    TurnOf("OrbitOuter").BeginAnimation(RotateTransform.AngleProperty, UnderWay());
+                    TurnOf("OrbitMid").BeginAnimation(RotateTransform.AngleProperty, UnderWay());
+                    applyOrbits.Invoke(window, new object[] { ServiceVisual.Stopped, true });
+                    applyCore.Invoke(window, new object[] { ServiceVisual.Stopped, true });
+                    bool runOn = TurnOf("OrbitOuter").HasAnimatedProperties && TurnOf("OrbitMid").HasAnimatedProperties;
+                    applyCore.Invoke(window, new object[] { ServiceVisual.Stopped, false });
+                    Check(runOn && !TurnOf("OrbitOuter").HasAnimatedProperties && !TurnOf("OrbitMid").HasAnimatedProperties && TurnOf("OrbitOuter").Angle == -24 && TurnOf("OrbitMid").Angle == 38,
+                        "A settle under way must run on when the stop completes, and end at the tilt at once when nobody watches.");
+                }
 
                 // Satellites (v3 §5.3): six, one per channel, seated by the default order; the active one larger.
                 var layer = (Canvas)window.FindName("SatelliteLayer");

@@ -65,11 +65,14 @@ public partial class MainWindow
         foreach (var (orbit, loop) in new[] { (OrbitOuter, orbitOuterLoop!), (OrbitInner, orbitInnerLoop!) })
         {
             double angle = Turn(orbit).Angle;
+            bool turning = loop.IsWanted;
             if (look.Turn) loop.Play();
             else
             {
                 loop.Stop();
-                Settle(orbit, angle, animate);
+                // Only an orbit that was turning starts settling; stopping → stopped lets a settle under way run on,
+                // rather than braking it to a standstill for a second 800 ms. Unwatched, any settle ends at once.
+                if (turning || !animate) Settle(orbit, angle, animate);
             }
             Fade(orbit, look.Orbits, animate);
         }

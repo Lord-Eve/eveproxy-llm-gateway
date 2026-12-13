@@ -178,7 +178,7 @@ public partial class MainWindow
         return board;
     }
 
-    // One turn of an orbit about the orb every 	urn, clockwise or (reverse) anticlockwise. rom is the orbit's tilt,
+    // One turn of an orbit about the orb every `turn`, clockwise or (reverse) anticlockwise. `from` is the orbit's tilt,
     // where it rests while still. The animation adds a whole turn to wherever the orbit stands when it begins, so the
     // booting ring hands over to the running one, or a settling orbit starts again, without jumping back to the tilt.
     private static Storyboard Spin(TimeSpan turn, FrameworkElement target, double from, bool reverse = false)
@@ -208,9 +208,11 @@ public partial class MainWindow
         if (look.Breathe) breatheLoop!.Play(); else breatheLoop!.Stop();
         if (look.BreatheFast) breatheFastLoop!.Play(); else breatheFastLoop!.Stop();
         double midAngle = Turn(OrbitMid).Angle;
+        bool midTurning = spinLoop!.IsWanted || spinFastLoop!.IsWanted;
         if (look.Spin) spinLoop!.Play(); else spinLoop!.Stop();
         if (look.SpinFast) spinFastLoop!.Play(); else spinFastLoop!.Stop();
-        if (!look.Spin && !look.SpinFast) Settle(OrbitMid, midAngle, animate);
+        // Settle only when the ring was turning: stopping → stopped must not restart a settle already under way.
+        if (!look.Spin && !look.SpinFast && (midTurning || !animate)) Settle(OrbitMid, midAngle, animate);
         if (look.Shake && animate) Shake();
         ApplyBezel(visual, animate);
         ApplyOrbits(visual, animate);
