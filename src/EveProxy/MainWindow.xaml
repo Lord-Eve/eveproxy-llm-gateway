@@ -58,6 +58,18 @@
       </Ellipse>
     </Canvas>
 
+    <!-- Starfield (v3 §5.5): sparse stars and three constellation lines over the silk and under every panel, mostly in
+         the gaps between panels and along the window's edges; placed in code from a fixed seed and again on resize.
+         The still stars and the lines are cached as one bitmap at the monitor's scale; five stars twinkle (MotionHost, 5 fps). -->
+    <Canvas x:Name="StarLayer" Grid.RowSpan="4" ClipToBounds="True" IsHitTestVisible="False">
+      <Canvas x:Name="StarFieldStill">
+        <Canvas.CacheMode>
+          <BitmapCache />
+        </Canvas.CacheMode>
+      </Canvas>
+      <Canvas x:Name="StarFieldTwinkle" />
+    </Canvas>
+
     <!-- 1. Integrated Fluent TitleBar -->
     <Border Grid.Row="0" Background="Transparent">
       <ui:TitleBar x:Name="WindowTitleBar" Title="" ButtonsForeground="{DynamicResource EpSecondary}" ShowMaximize="True" ShowMinimize="True" ShowClose="True">

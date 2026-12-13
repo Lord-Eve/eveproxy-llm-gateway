@@ -56,6 +56,12 @@ public partial class MainWindow
             var dot = new Grid { Width = 14, Height = 14, Opacity = 0, RenderTransform = lift };
             dot.Children.Add(new Ellipse { Opacity = 0.28 });
             dot.Children.Add(new Ellipse { Width = 6, Height = 6 });
+            // Comet tail (v3 §5.6): 14 long and 2 wide, from just inside the dot down past the grid, which does not clip.
+            dot.Children.Add(new Rectangle
+            {
+                Width = 2, Height = 14, RadiusX = 1, RadiusY = 1, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top,
+                RenderTransform = new TranslateTransform(0, 9)
+            });
             Canvas.SetLeft(dot, LineX - 7);
             PulseLayer.Children.Add(dot);
             pulseDots.Add((dot, lift));
@@ -192,8 +198,7 @@ public partial class MainWindow
         {
             var (dot, lift) = pulseDots[nextPulse];
             nextPulse = (nextPulse + 1) % pulseDots.Count;
-            string brush = k >= count - failed ? "EpPulseFail" : "EpPulse";
-            foreach (var shape in dot.Children.OfType<Shape>()) shape.SetResourceReference(Shape.FillProperty, brush);
+            PaintPulse(dot, failed: k >= count - failed);
             var begin = TimeSpan.FromSeconds(k * batch / count);
             var climb = new DoubleAnimation(lineRowY - 7, LineTop - 7, rise) { BeginTime = begin, FillBehavior = FillBehavior.Stop };
             var fade = new DoubleAnimationUsingKeyFrames { BeginTime = begin, Duration = rise, FillBehavior = FillBehavior.Stop };
@@ -209,6 +214,15 @@ public partial class MainWindow
         }
     }
 
+    // A request dot and its glow take the pulse colour (rose for a failure), and the tail its theme's fading version of
+    // it. All three follow the theme through resources, so a switch while a batch climbs leaves no old colour behind.
+    private void PaintPulse(Grid dot, bool failed)
+    {
+        string key = failed ? "EpPulseFail" : "EpPulse";
+        ((Shape)dot.Children[0]).SetResourceReference(Shape.FillProperty, key);
+        ((Shape)dot.Children[1]).SetResourceReference(Shape.FillProperty, key);
+        ((Shape)dot.Children[2]).SetResourceReference(Shape.FillProperty, key + "Tail");
+    }
     // --- Reordering -------------------------------------------------------------------------------------------
 
     // Saves the channel at its new place; the list, numbers and detail tag are rebuilt from the saved order.

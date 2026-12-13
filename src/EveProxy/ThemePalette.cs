@@ -217,6 +217,24 @@ internal static class ThemePalette
         resources["EpSilkB"] = Spot(dark ? 0x1A93C5FDu : 0x6B93C5FDu);
         resources["EpOrbHalo"] = Halo(dark ? 0xA693C5FD : 0x9960A5FA);
         resources["EpOrbHaloFault"] = Halo(0x73F43F5E);
+        // Comet tails (v3 §5.6): the theme's pulse colour at 60% fading to nothing downwards.
+        resources["EpPulseTail"] = Tail(Value("EpPulse", dark));
+        resources["EpPulseFailTail"] = Tail(Value("EpPulseFail", dark));
+    }
+
+    private static uint Value(string key, bool dark)
+    {
+        foreach (var (name, light, darkValue) in Solids)
+            if (name == key) return dark ? darkValue : light;
+        throw new KeyNotFoundException(key);
+    }
+
+    private static LinearGradientBrush Tail(uint argb)
+    {
+        var color = Argb(argb);
+        var brush = new LinearGradientBrush(Color.FromArgb((byte)Math.Round(color.A * 0.6), color.R, color.G, color.B), Color.FromArgb(0, color.R, color.G, color.B), 90);
+        brush.Freeze();
+        return brush;
     }
 
     // The orb gradient: a circle centred at (36%, 30%) reaching the far corner of the box, like CSS
