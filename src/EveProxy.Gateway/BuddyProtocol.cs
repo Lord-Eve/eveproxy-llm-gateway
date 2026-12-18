@@ -69,7 +69,7 @@ public static class BuddyProtocol
         var info = catalog.FirstOrDefault(m => m.Id == model) ?? throw new ArgumentException("请使用当前账号 /v1/models 返回的模型名称。");
         if (request["n"] != null && request["n"]!.GetValue<int>() != 1) throw new ArgumentException("Buddy 每次仅支持一个回答。");
         request.Remove("n");
-        if (request["messages"] is not JsonArray messages || messages.Count == 0 || messages.Count > 1000) throw new ArgumentException("messages 不能为空，且最多 1000 条。");
+        if (request["messages"] is not JsonArray messages || messages.Count == 0) throw new ArgumentException("messages 不能为空。");
         var pending = new HashSet<string>(StringComparer.Ordinal); var ids = new HashSet<string>(StringComparer.Ordinal); var images = new ImageBudget();
         foreach (var entry in messages)
         {

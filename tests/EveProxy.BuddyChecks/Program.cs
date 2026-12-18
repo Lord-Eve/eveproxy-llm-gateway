@@ -29,6 +29,12 @@ Check(prepared["messages"]![0]!["content"]?.ToString() == "使用搜索结果回
 var testMessage = BuddyProtocol.Chat(Element(new JsonObject { ["model"] = catalog[0].Id, ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = "请仅回复：连接成功" }) }), catalog);
 Check(testMessage["messages"]![0]!["role"]?.ToString() == "system" && testMessage["messages"]![1]!["content"]?.ToString() == "请仅回复：连接成功", "User-only requests require a neutral leading system message without changing the user input.");
 var disabled = Request().With("reasoning_effort", "none");
+var longHistory = new JsonArray(); longHistory.Add(new JsonObject { ["role"] = "system", ["content"] = "保持原样" });
+for (int i = 0; i < 600; i++) { longHistory.Add(new JsonObject { ["role"] = "user", ["content"] = $"第 {i} 问" }); longHistory.Add(new JsonObject { ["role"] = "assistant", ["content"] = $"第 {i} 答" }); }
+longHistory.Add(new JsonObject { ["role"] = "user", ["content"] = "最后一问" });
+var longPrepared = BuddyProtocol.Chat(Element(new JsonObject { ["model"] = catalog[0].Id, ["messages"] = longHistory }), catalog);
+Check(longPrepared["messages"]!.AsArray().Count == 1202 && longPrepared["messages"]![1201]!["content"]?.ToString() == "最后一问", "Histories over 1000 messages must be forwarded whole instead of being refused by a local count cap.");
+Bad(() => BuddyProtocol.Chat(Element(new JsonObject { ["model"] = catalog[0].Id, ["messages"] = new JsonArray() }), catalog), "Empty message lists must still fail locally.");
 var noThinking = BuddyProtocol.Chat(Element(disabled), catalog);
 Check(noThinking["thinking"]?["type"]?.ToString() == "disabled" && noThinking["reasoning_effort"] == null, "Explicit none must disable DeepSeek thinking without sending an invalid effort enum.");
 JsonObject DefaultRequest() { var value = Request(); value.Remove("reasoning_effort"); return value; }
