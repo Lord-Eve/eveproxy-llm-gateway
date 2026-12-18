@@ -75,7 +75,6 @@ public static class DeepAiProtocol
 
     internal static string Arguments(string value)
     {
-        if (value.Length > 262144) throw new ArgumentException("工具参数过大。");
         using var json = JsonDocument.Parse(value);
         if (json.RootElement.ValueKind != JsonValueKind.Object) throw new ArgumentException("工具参数必须是 JSON 对象。");
         return value;
@@ -133,11 +132,10 @@ public static class DeepAiProtocol
             string key = request["prompt_cache_key"]!.GetValue<string>();
             if (key.Length is 0 or > 256 || key.Any(c => c < 33 || c > 126)) throw new ArgumentException("prompt_cache_key 格式无效。");
         }
-        if (request["messages"] is not JsonArray messages || messages.Count == 0 || messages.Count > 1000)
-            throw new ArgumentException("messages 不能为空，且最多 1000 条。");
+        if (request["messages"] is not JsonArray messages || messages.Count == 0)
+            throw new ArgumentException("messages 不能为空。");
         var pending = new HashSet<string>(StringComparer.Ordinal);
         var ids = new HashSet<string>(StringComparer.Ordinal);
-        var images = new ImageBudget();
         foreach (var entry in messages)
         {
             if (entry is not JsonObject message) throw new ArgumentException("消息格式无效。");
@@ -177,7 +175,7 @@ public static class DeepAiProtocol
             {
                 if (message["tool_calls"] != null || message["content"] == null) throw new ArgumentException("消息缺少文本内容。");
                 message["content"] = role == "user"
-                    ? GatewayImages.UserContent(message["content"], images, info.SupportsImages, info.Id, Provider)
+                    ? GatewayImages.UserContent(message["content"], info.SupportsImages, info.Id, Provider)
                     : JsonValue.Create(text);
             }
             if (role == "assistant")
@@ -198,8 +196,8 @@ public static class DeepAiProtocol
         var names = new HashSet<string>(StringComparer.Ordinal);
         if (request["tools"] != null)
         {
-            if (request["tools"] is not JsonArray tools || tools.Count > 64 || Encoding.UTF8.GetByteCount(tools.ToJsonString()) > 65536)
-                throw new ArgumentException("tools 最多 64 个，定义合计最多 64 KiB。");
+            if (request["tools"] is not JsonArray tools)
+                throw new ArgumentException("tools 应为数组。");
             foreach (var tool in tools)
             {
                 if (tool is not JsonObject definition || definition["type"]?.ToString() != "function" || definition["function"] is not JsonObject function)
@@ -295,10 +293,9 @@ public static class DeepAiProtocol
         }
         else if (source["input"] is JsonArray turns)
         {
-            if (turns.Count == 0 || turns.Count > 1000) throw new ArgumentException("Responses input 不能为空，且最多 1000 条。");
+            if (turns.Count == 0) throw new ArgumentException("Responses input 不能为空。");
             var pending = new HashSet<string>(StringComparer.Ordinal);
             var ids = new HashSet<string>(StringComparer.Ordinal);
-            var images = new ImageBudget();
             for (int i = 0; i < turns.Count;)
             {
                 if (turns[i] is not JsonObject turn) throw new ArgumentException("Responses input 项无效。");
@@ -341,7 +338,7 @@ public static class DeepAiProtocol
                 if (role == "user")
                 {
                     // input_image parts are forwarded as checked data URLs; nothing else is added.
-                    turn["content"] = GatewayImages.NativeResponsesUserContent(turn["content"], images, info.SupportsImages, info.Id, Provider);
+                    turn["content"] = GatewayImages.NativeResponsesUserContent(turn["content"], info.SupportsImages, info.Id, Provider);
                     i++;
                     continue;
                 }
@@ -362,8 +359,8 @@ public static class DeepAiProtocol
         var names = new HashSet<string>(StringComparer.Ordinal);
         if (source["tools"] != null)
         {
-            if (source["tools"] is not JsonArray tools || tools.Count > 64 || Encoding.UTF8.GetByteCount(tools.ToJsonString()) > 65536)
-                throw new ArgumentException("tools 最多 64 个，定义合计最多 64 KiB。");
+            if (source["tools"] is not JsonArray tools)
+                throw new ArgumentException("tools 应为数组。");
             foreach (var tool in tools)
             {
                 if (tool is not JsonObject definition || definition["type"]?.ToString() != "function")

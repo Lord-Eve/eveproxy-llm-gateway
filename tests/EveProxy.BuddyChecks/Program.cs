@@ -113,11 +113,10 @@ Bad(() => BuddyProtocol.Chat(Element(Vision(new JsonObject { ["type"] = "input_a
 foreach (string role in new[] { "system", "developer", "assistant" })
     Bad(() => BuddyProtocol.Chat(Element(new JsonObject { ["model"] = catalog[0].Id, ["messages"] = new JsonArray(new JsonObject { ["role"] = role, ["content"] = new JsonArray(ImagePart(Png())) }, new JsonObject { ["role"] = "user", ["content"] = "你好" }) }), [visionModel]), $"Images in {role} messages must fail; only user messages may carry images.");
 JsonNode[] Images(int count, int extra = 0) => Enumerable.Range(0, count).Select(_ => (JsonNode)ImagePart(Png(extra))).ToArray();
-Check(BuddyProtocol.Chat(Element(Vision(Images(20))), [visionModel])["messages"]![1]!["content"]!.AsArray().Count == 20, "Twenty images per request must be accepted.");
-Bad(() => BuddyProtocol.Chat(Element(new JsonObject { ["model"] = catalog[0].Id, ["messages"] = new JsonArray(UserTurn(Images(11)), new JsonObject { ["role"] = "assistant", ["content"] = "看到了" }, UserTurn(Images(10))) }), [visionModel]), "The image count limit must include images resent in history.");
-Check(BuddyProtocol.Chat(Element(Vision(ImagePart(Png(10 * 1024 * 1024 - 8)))), [visionModel])["messages"]![1]!["content"]!.AsArray().Count == 1, "A 10 MB image must be accepted.");
-Bad(() => BuddyProtocol.Chat(Element(Vision(ImagePart(Png(10 * 1024 * 1024 - 7)))), [visionModel]), "A single image above 10 MB must fail.");
-Bad(() => BuddyProtocol.Chat(Element(Vision(Images(3, 7 * 1024 * 1024))), [visionModel]), "Images totalling more than 20 MB must fail.");
+Check(BuddyProtocol.Chat(Element(Vision(Images(30))), [visionModel])["messages"]![1]!["content"]!.AsArray().Count == 30, "More than twenty images per request must be accepted; no local image count cap remains.");
+Check(BuddyProtocol.Chat(Element(new JsonObject { ["model"] = catalog[0].Id, ["messages"] = new JsonArray(UserTurn(Images(11)), new JsonObject { ["role"] = "assistant", ["content"] = "看到了" }, UserTurn(Images(10))) }), [visionModel])["messages"]!.AsArray().Count == 4, "Images resent in history must not hit a local image count cap.");
+Check(BuddyProtocol.Chat(Element(Vision(ImagePart(Png(10 * 1024 * 1024 + 1)))), [visionModel])["messages"]![1]!["content"]!.AsArray().Count == 1, "A single image above 10 MB must be accepted; the 32 MB request body is the only size bound.");
+Check(BuddyProtocol.Chat(Element(Vision(Images(3, 7 * 1024 * 1024))), [visionModel])["messages"]![1]!["content"]!.AsArray().Count == 3, "Images totalling more than 20 MB must be accepted when the body fits.");
 JsonObject ResponsesUser(params JsonNode[] parts) => new() { ["model"] = catalog[0].Id, ["input"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = new JsonArray(parts) }) };
 var responsesImage = BuddyProtocol.Responses(Element(ResponsesUser(new JsonObject { ["type"] = "input_text", ["text"] = "描述图片" }, new JsonObject { ["type"] = "input_image", ["image_url"] = webp, ["detail"] = "high" })), [visionModel]);
 var responsesParts = responsesImage["messages"]![1]!["content"] as JsonArray;

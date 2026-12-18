@@ -30,7 +30,7 @@ public sealed class GrokGateway : ILocalGateway
     public async Task StartAsync(CancellationToken cancellation = default)
     {
         if (app != null) throw new InvalidOperationException("Grok 服务已启动。");
-        app = GatewayHost.BuildLoopbackServer(settings.Port, HandleAsync);
+        app = GatewayHost.BuildLoopbackServer(settings.Port, HandleAsync, GatewayImages.MaxRequestBytes);
         await app.StartAsync(cancellation);
         await client.EnsureAccessAsync(cancellation);
         ready = true; log?.Invoke("Grok 本地 API 已启动，授权已载入；真实模型权限与订阅额度请单独测试。");
@@ -120,7 +120,7 @@ public sealed class GrokGateway : ILocalGateway
             if (counted) { Interlocked.Increment(ref failed); Volatile.Write(ref state, ex is UpstreamException { Status: 401 } ? 3 : ex is OperationCanceledException ? 0 : 2); }
             if (context.RequestAborted.IsCancellationRequested || lifetime.IsCancellationRequested) return;
             int status = ex switch { UpstreamException u => u.Status, BadHttpRequestException bad => bad.StatusCode, JsonException or ArgumentException or InvalidOperationException or KeyNotFoundException => 400, OperationCanceledException => 504, _ => 502 };
-            string message = ex switch { UpstreamException or ArgumentException => ex.Message, OperationCanceledException => "Grok 请求超时。", JsonException or InvalidOperationException or KeyNotFoundException => "请求字段或 JSON 格式无效。", BadHttpRequestException => "请求体无效或超过 1 MB。", _ => "Grok 连接失败，请检查网络。" };
+            string message = ex switch { UpstreamException or ArgumentException => ex.Message, OperationCanceledException => "Grok 请求超时。", JsonException or InvalidOperationException or KeyNotFoundException => "请求字段或 JSON 格式无效。", BadHttpRequestException => $"请求体无效或超过 {GatewayImages.MaxRequestBytes / 1024 / 1024} MB。", _ => "Grok 连接失败，请检查网络。" };
             if (counted) log?.Invoke(message);
             try { await ErrorAsync(context, status, message, context.RequestAborted); } catch (Exception failure) when (failure is IOException or OperationCanceledException) { }
         }

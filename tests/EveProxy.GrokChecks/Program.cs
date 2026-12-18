@@ -97,6 +97,10 @@ JsonObject ChatRequest(bool stream = false, JsonArray? messages = null) => new()
 JsonElement Element(JsonNode value) => JsonSerializer.SerializeToElement(value);
 var replay = new GrokReplayCache();
 var unsupportedEffort = JsonNode.Parse("""{"model":"grok-4.7","messages":[{"role":"user","content":"请仅回复：连接成功"}],"reasoning_effort":"none"}""")!.AsObject();
+var manyGrokTools = new JsonArray(Enumerable.Range(0, 80).Select(i => (JsonNode)new JsonObject { ["type"] = "function", ["function"] = new JsonObject { ["name"] = $"tool_{i}", ["parameters"] = new JsonObject { ["type"] = "object" } } }).ToArray());
+var longGrokMessages = new JsonArray(Enumerable.Range(0, 1201).Select(i => (JsonNode)new JsonObject { ["role"] = i % 2 == 0 ? "user" : "assistant", ["content"] = $"第 {i} 条" }).ToArray());
+var manyGrok = GrokProtocol.Chat(Element(new JsonObject { ["model"] = "grok-build", ["messages"] = longGrokMessages, ["tools"] = manyGrokTools }), replay);
+Check(manyGrok["tools"]!.AsArray().Count == 80 && manyGrok["input"]!.AsArray().Count >= 1201, "Grok must forward more than 64 tools and more than 1000 messages without a local cap.");
 BadRequest(() => GrokProtocol.Chat(Element(unsupportedEffort), replay), "Grok 4.7 cannot disable reasoning; reject the inherited DeepSeek none setting locally.");
 unsupportedEffort["reasoning_effort"] = "low";
 Check(GrokProtocol.Chat(Element(unsupportedEffort), replay)["reasoning"]?["effort"]?.ToString() == "low", "Grok 4.7 must retain a valid low-effort test request.");

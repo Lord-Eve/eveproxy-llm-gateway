@@ -30,6 +30,10 @@ internal static class ToolBridgeChecks
         }
         var plan = QingyanTools.Prepare(Request());
         check(plan.Enabled && plan.Prompt.Contains(ToolName) && plan.Prompt.Contains("搜索网页并返回内容") && plan.Prompt.Contains("required"), "The prompt must include the actual MCP name, description and parameter schema.");
+        var manyTools = Enumerable.Range(0, 80).Select(i => JsonSerializer.SerializeToElement(new { type = "function", function = new { name = $"tool_{i}", description = new string('说', 1200), parameters = new { type = "object" } } })).ToArray();
+        var longHistory = new object[] { new { role = "user", content = new string('问', 1_100_000) }, new { role = "assistant", content = "收到" }, User };
+        var wide = QingyanTools.Prepare(Request(messages: longHistory, tools: manyTools));
+        check(wide.Enabled && wide.Prompt.Length > 1024 * 1024 && wide.Prompt.Contains("tool_79"), "More than 64 tools, over 65536 characters of definitions and a merged prompt over 1M characters must be accepted without a local cap.");
         var calls = plan.Parse(Envelope());
         using (var args = JsonDocument.Parse(calls.Single().Arguments)) check(calls[0].Name == ToolName && args.RootElement.GetProperty("query").GetString() == "鲸鱼资料", "A valid call must retain its declared name and JSON arguments.");
         var literal = plan.Parse(Envelope(JsonSerializer.Serialize(new { query = "字符 } 和 [/call] 必须原样保留" })));

@@ -46,7 +46,7 @@ public sealed class QingyanGateway : ILocalGateway
     public async Task StartAsync(CancellationToken cancellation = default)
     {
         if (app != null) throw new InvalidOperationException("清言服务已启动。");
-        app = GatewayHost.BuildLoopbackServer(settings.Port, HandleAsync);
+        app = GatewayHost.BuildLoopbackServer(settings.Port, HandleAsync, GatewayImages.MaxRequestBytes);
         await app.StartAsync(cancellation);
         // Bind the local port before any credential is transmitted. Startup validates tokens, sends no chat.
         foreach (var slot in slots)
@@ -273,7 +273,7 @@ public sealed class QingyanGateway : ILocalGateway
             if (selected != null) Volatile.Write(ref selected.State, ex is UpstreamException { Status: 401 } ? 3 : ex is OperationCanceledException ? 0 : 2);
             if (context.RequestAborted.IsCancellationRequested || lifetime.IsCancellationRequested) return;
             int status = ex switch { UpstreamException upstream => upstream.Status, BadHttpRequestException bad => bad.StatusCode, JsonException or ArgumentException or InvalidOperationException => 400, OperationCanceledException => 504, _ => 502 };
-            string message = ex switch { UpstreamException or ArgumentException => ex.Message, JsonException or InvalidOperationException => "请求 JSON 或字段格式无效。", BadHttpRequestException => "请求体无效或超过 1 MB。", OperationCanceledException => "清言响应超时。", _ => "清言连接失败，请检查网络或网页账号状态。" };
+            string message = ex switch { UpstreamException or ArgumentException => ex.Message, JsonException or InvalidOperationException => "请求 JSON 或字段格式无效。", BadHttpRequestException => $"请求体无效或超过 {GatewayImages.MaxRequestBytes / 1024 / 1024} MB。", OperationCanceledException => "清言响应超时。", _ => "清言连接失败，请检查网络或网页账号状态。" };
             if (counted) log?.Invoke(message);
             try { await ErrorAsync(context, status, message, context.RequestAborted); } catch (Exception failure) when (failure is OperationCanceledException or IOException) { }
         }

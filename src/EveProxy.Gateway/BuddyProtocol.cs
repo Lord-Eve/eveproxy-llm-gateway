@@ -36,7 +36,7 @@ public static class BuddyProtocol
     // The upstream accepts OpenAI image_url parts carrying base64 data URLs only; the shared
     // GatewayImages validator decodes them locally before any upstream call.
     public const long MaxRequestBytes = GatewayImages.MaxRequestBytes;
-    private static JsonNode UserContent(JsonNode? value, ImageBudget budget, BuddyModel model) => GatewayImages.UserContent(value, budget, model.SupportsImages, model.Id, "Buddy");
+    private static JsonNode UserContent(JsonNode? value, BuddyModel model) => GatewayImages.UserContent(value, model.SupportsImages, model.Id, "Buddy");
     private static JsonNode ResponsesUserContent(JsonNode? value) => GatewayImages.ResponsesUserContent(value, "Buddy");
     private static bool Name(string value) => Regex.IsMatch(value, "^[A-Za-z0-9_-]{1,64}$", RegexOptions.CultureInvariant);
     private static bool Identifier(string value) => value.Length is > 0 and <= 256 && value.All(c => char.IsAsciiLetterOrDigit(c) || "_-.".Contains(c));
@@ -50,7 +50,6 @@ public static class BuddyProtocol
     }
     internal static string Arguments(string value)
     {
-        if (value.Length > 262144) throw new ArgumentException("工具参数过大。");
         using var json = JsonDocument.Parse(value);
         if (json.RootElement.ValueKind != JsonValueKind.Object) throw new ArgumentException("工具参数必须是 JSON 对象。");
         return value;
@@ -70,7 +69,7 @@ public static class BuddyProtocol
         if (request["n"] != null && request["n"]!.GetValue<int>() != 1) throw new ArgumentException("Buddy 每次仅支持一个回答。");
         request.Remove("n");
         if (request["messages"] is not JsonArray messages || messages.Count == 0) throw new ArgumentException("messages 不能为空。");
-        var pending = new HashSet<string>(StringComparer.Ordinal); var ids = new HashSet<string>(StringComparer.Ordinal); var images = new ImageBudget();
+        var pending = new HashSet<string>(StringComparer.Ordinal); var ids = new HashSet<string>(StringComparer.Ordinal);
         foreach (var entry in messages)
         {
             if (entry is not JsonObject message) throw new ArgumentException("消息格式无效。");
@@ -103,7 +102,7 @@ public static class BuddyProtocol
             else
             {
                 if (message["tool_calls"] != null || message["content"] == null) throw new ArgumentException("消息缺少文本内容。");
-                message["content"] = role == "user" ? UserContent(message["content"], images, info) : JsonValue.Create(text);
+                message["content"] = role == "user" ? UserContent(message["content"], info) : JsonValue.Create(text);
             }
             if (role == "assistant") message["reasoning_content"] = message["reasoning_content"]?.GetValue<string>() ?? "";
             else if (message["reasoning_content"] != null) throw new ArgumentException("仅 assistant 消息可带 reasoning_content。");
@@ -116,7 +115,7 @@ public static class BuddyProtocol
         var names = new HashSet<string>(StringComparer.Ordinal);
         if (request["tools"] != null)
         {
-            if (request["tools"] is not JsonArray tools || tools.Count > 64 || Encoding.UTF8.GetByteCount(tools.ToJsonString()) > 65536) throw new ArgumentException("tools 最多 64 个，定义合计最多 64 KiB。");
+            if (request["tools"] is not JsonArray tools) throw new ArgumentException("tools 应为数组。");
             foreach (var tool in tools)
             {
                 if (tool is not JsonObject definition || definition["type"]?.ToString() != "function" || definition["function"] is not JsonObject function) throw new ArgumentException("仅支持 function 工具，由客户端执行。");

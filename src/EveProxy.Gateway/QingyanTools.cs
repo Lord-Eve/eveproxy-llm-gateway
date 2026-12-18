@@ -126,24 +126,20 @@ public sealed class QingyanTools
         instructions.Append("可用工具目录（function 的 name、description、parameters）：\n");
         foreach (var tool in plan.tools.Values) instructions.AppendLine(JsonSerializer.Serialize(tool, new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
         instructions.Append("\n现在继续最后一条消息。需要工具就输出完整调用块；不需要工具时直接回答用户，不要复述对话或工具说明。\n[assistant]\n");
-        if (instructions.Length > 1024 * 1024) throw new ArgumentException("工具与历史消息合并后过长，请减少工具描述或历史。");
         plan.Prompt = instructions.ToString();
         return plan;
     }
 
     private void ReadTools(JsonElement input)
     {
-        int budget = 0;
         if (input.TryGetProperty("tools", out var definitions) && definitions.ValueKind != JsonValueKind.Null)
         {
-            if (definitions.ValueKind != JsonValueKind.Array || definitions.GetArrayLength() > 64) throw new ArgumentException("tools 应为数组，最多支持 64 个工具。");
+            if (definitions.ValueKind != JsonValueKind.Array) throw new ArgumentException("tools 应为数组。");
             foreach (var definition in definitions.EnumerateArray())
             {
                 if (definition.ValueKind != JsonValueKind.Object || !definition.TryGetProperty("type", out var type) || type.ToString() != "function" || !definition.TryGetProperty("function", out var function) || function.ValueKind != JsonValueKind.Object || !function.TryGetProperty("name", out var name) || name.ValueKind != JsonValueKind.String || !ValidName(name.GetString()!)) throw new ArgumentException("工具需要 type=function 和有效的 function.name（1–64 位字母、数字、下划线或连字符）。");
                 if (function.TryGetProperty("parameters", out var schema) && schema.ValueKind != JsonValueKind.Object) throw new ArgumentException("工具 parameters 必须为 JSON Schema 对象。");
                 if (!tools.TryAdd(name.GetString()!, function.Clone())) throw new ArgumentException("工具名称不能重复。");
-                budget += function.GetRawText().Length;
-                if (budget > 65536) throw new ArgumentException("工具定义超过 65536 字符，请减少本次暴露的工具或描述长度。");
             }
         }
         if (input.TryGetProperty("tool_choice", out var selected) && selected.ValueKind != JsonValueKind.Null)

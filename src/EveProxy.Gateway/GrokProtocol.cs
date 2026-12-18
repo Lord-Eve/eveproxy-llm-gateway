@@ -111,7 +111,7 @@ public static class GrokProtocol
         if (turns.Count == 0) throw new ArgumentException("至少需要一条用户或助手消息。");
         if (input.TryGetProperty("tools", out var tools) && tools.ValueKind != JsonValueKind.Null)
         {
-            if (tools.ValueKind != JsonValueKind.Array || tools.GetArrayLength() > 64) throw new ArgumentException("tools 应为数组，最多 64 个工具。");
+            if (tools.ValueKind != JsonValueKind.Array) throw new ArgumentException("tools 应为数组。");
             var definitions = new JsonArray(); var names = new HashSet<string>(StringComparer.Ordinal);
             foreach (var tool in tools.EnumerateArray())
             {
