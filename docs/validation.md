@@ -1,5 +1,21 @@
 # 验证记录
 
+## v1.5.2 Buddy 号池与按上游错误码处理
+
+2026-12-19，Lord-Eve/eveproxy-llm-gateway#29 压缩合并为 `bb3a5ae`，通过了 GitHub Actions（[CI 记录](https://github.com/Lord-Eve/eveproxy-llm-gateway/actions/runs/50422711383)）。
+
+PR 开发期间在 Linux 上运行过核心、Buddy、DeepAI Code、Grok 与智谱清言检查，只用模拟上游。
+
+`windows-latest` 上通过的检查：
+
+- 35 项发布流程场景、311 项核心检查、37 项 Windows 原生检查、18 项真实引擎契约检查。
+- 417 项 Buddy 检查（1.5.1 为 328 项），新增 `BuddyPoolChecks`：号池关时与原来一致；6004 在 HTTP、JSON 信封与流内错误帧中冷却并换号重试，无重置时刻冷却 1 小时，不带时区的 `resetAt`；所有账号冷却时返回 429；11140 停号并暂停号池，非受限文案不停号；11128 不换号；14003 等一次且不重复计入每小时上限；轮询开与关；启动时跳过授权失效账号；上游原文脱敏、长文案、嵌套与字符串错误码；号池关闭时两个平台同时校验。
+- 111 项智谱清言检查、55 项 Grok 检查、202 项 DeepAI Code 检查。
+- 310 项 WPF 界面检查（新增账号状态文字）、39 项更新检查、338 项端到端界面检查。
+- 形式化检查：80 条 Lean 定理与 9 个 TLC 模型配置；`extract_architecture.py` 重新生成的代码事实只有版本号变化。
+
+未验证：没有用真实账号发送对话，各错误码的真实文案与触发条件以上游为准；WorkBuddy 协议版本 `5.12.5` 没有用官方客户端抓包核对，也没有确认不会触发 `12403`；没有在桌面上人工验收号池开关与账号状态显示。
+
 ## v1.5.1 放开各通道本机请求限制
 
 2026-12-18，`cb3bf07`（Buddy 历史条数）与 `7e97e98`（其余通道与限制）直接推送到 main，`7e97e98` 通过了 GitHub Actions（[CI 记录](https://github.com/Lord-Eve/eveproxy-llm-gateway/actions/runs/50265396240)）。
