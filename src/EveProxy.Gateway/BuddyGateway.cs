@@ -32,7 +32,10 @@ public sealed class BuddyGateway : ILocalGateway
     {
         settings.Validate();
         if (settings.Provider is not (Providers.CodeBuddy or Providers.WorkBuddy)) throw new ArgumentException("Buddy 服务需要选择 CodeBuddy 国内版或 WorkBuddy 国际版。");
-        this.settings = settings.Clone(); this.log = log; this.restrict = restrict; this.clock = clock ?? (() => DateTimeOffset.UtcNow);
+        this.settings = settings.Clone(); this.restrict = restrict;
+        // Upstream wording now reaches the log (6004, 14003, 11140, 11128); it passes the same redaction as
+        // engine logs. The accounts are this gateway's own copies, so rotated tokens are redacted too.
+        this.log = log == null ? null : line => log(LogRedactor.Redact(line, this.settings, "")); this.clock = clock ?? (() => DateTimeOffset.UtcNow);
         this.requestTimeout = requestTimeout ?? TimeSpan.FromMinutes(3);
         this.queueTimeout = queueTimeout ?? TimeSpan.FromMinutes(3);
         this.busyWaitCap = busyWaitCap ?? TimeSpan.FromSeconds(60);
@@ -198,7 +201,7 @@ public sealed class BuddyGateway : ILocalGateway
             if (retryAt is { } at && !context.Response.HasStarted)
                 context.Response.Headers.RetryAfter = Math.Max(1, (long)Math.Ceiling((at - clock()).TotalSeconds)).ToString(System.Globalization.CultureInfo.InvariantCulture);
             int status = ex switch { UpstreamException upstream => upstream.Status, BadHttpRequestException bad => bad.StatusCode, JsonException or ArgumentException or InvalidOperationException or KeyNotFoundException or FormatException => 400, OperationCanceledException => 504, _ => 502 };
-            string message = ex switch { UpstreamException or ArgumentException => ex.Message, OperationCanceledException => acquired ? "Buddy 上游请求超时。" : "Buddy 排队或读取请求超时。", JsonException or InvalidOperationException or KeyNotFoundException or FormatException => "请求字段或 JSON 格式无效。", BadHttpRequestException => $"请求体无效或超过 {BuddyProtocol.MaxRequestBytes / 1024 / 1024} MB。", _ => "Buddy 连接失败，请检查网络。" };
+            string message = ex switch { UpstreamException => LogRedactor.Redact(ex.Message, settings, ""), ArgumentException => ex.Message, OperationCanceledException => acquired ? "Buddy 上游请求超时。" : "Buddy 排队或读取请求超时。", JsonException or InvalidOperationException or KeyNotFoundException or FormatException => "请求字段或 JSON 格式无效。", BadHttpRequestException => $"请求体无效或超过 {BuddyProtocol.MaxRequestBytes / 1024 / 1024} MB。", _ => "Buddy 连接失败，请检查网络。" };
             if (counted) log?.Invoke(message);
             try { await ErrorAsync(context, status, message, context.RequestAborted); } catch (Exception failure) when (failure is IOException or OperationCanceledException) { }
         }
@@ -227,7 +230,8 @@ public sealed class BuddyGateway : ILocalGateway
                     if (until > now) { cooling = true; earliest = earliest is { } e && e < until ? e : until; continue; }
                     slot.Cooldowns.Remove(model);
                 }
-                if (!GatewayHost.TryConsumeHourlyQuota(slot.Requests, settings.HourlyQuota))
+                // A 14003 retry on the same account belongs to the request already counted against its hour.
+                if (pinned == null && !GatewayHost.TryConsumeHourlyQuota(slot.Requests, settings.HourlyQuota))
                 {
                     capped = true; var free = slot.Requests.Peek().AddHours(1);
                     earliest = earliest is { } e && e < free ? e : free; continue;

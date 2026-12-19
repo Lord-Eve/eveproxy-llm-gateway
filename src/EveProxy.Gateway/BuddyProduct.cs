@@ -118,6 +118,16 @@ internal static class BuddyHttp
         return value.ValueKind == JsonValueKind.String ? value.GetString()! : value.ValueKind == JsonValueKind.Number ? value.GetRawText() : "";
     }
 
+    // A stream frame's business code, as a number or a string, at the top or inside "error".
+    internal static int FrameCode(System.Text.Json.Nodes.JsonObject frame)
+    {
+        static int Read(System.Text.Json.Nodes.JsonNode? node) => node is System.Text.Json.Nodes.JsonValue value
+            ? value.TryGetValue<int>(out int number) ? number : value.TryGetValue<string>(out var text) && int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed) ? parsed : 0
+            : 0;
+        int code = Read(frame["code"]);
+        return code != 0 ? code : frame["error"] is System.Text.Json.Nodes.JsonObject error ? Read(error["code"]) : 0;
+    }
+
     internal static int Code(JsonElement source)
     {
         string value = Text(source, "code");
@@ -209,21 +219,33 @@ internal sealed record BuddyErrorDetail(int Code, string Message, DateTimeOffset
     {
         if (root.ValueKind != JsonValueKind.Object) return Empty;
         var clock = now ?? DateTimeOffset.UtcNow;
-        int code = BuddyHttp.Code(root);
         var data = BuddyHttp.Data(root);
+        var error = root.TryGetProperty("error", out var nested) ? nested : default;
+        // The code may also sit inside an {"error": {...}} object, as a number or a string.
+        int code = BuddyHttp.Code(root);
+        if (code == 0) code = BuddyHttp.Code(error);
         string message = BuddyHttp.Text(root, "msg");
         if (message.Length == 0) message = BuddyHttp.Text(root, "message");
-        if (message.Length == 0 && root.TryGetProperty("error", out var error)) message = error.ValueKind == JsonValueKind.String ? error.GetString()! : BuddyHttp.Text(error, "message");
+        if (message.Length == 0) message = error.ValueKind == JsonValueKind.String ? error.GetString()! : BuddyHttp.Text(error, "message");
         string display = root.TryGetProperty("displayMsg", out var shown) ? BuddyHttp.Text(shown, "zh") : "";
         message = Clean(message);
         display = Clean(display);
         if (display.Length > 0 && !message.Contains(display, StringComparison.Ordinal)) message = message.Length == 0 ? display : $"{message}（{display}）";
-        if (message.Length > 300) message = message[..300] + "…";
 
+        // The reset time and the restriction wording are read from the whole text; only what is shown is shortened.
         DateTimeOffset? reset = Instant(root, "resetAt", clock) ?? Instant(root, "reset_at", clock) ?? Instant(data, "resetAt", clock) ?? Instant(data, "reset_at", clock) ?? Wording(message, clock);
         TimeSpan? retry = Seconds(root, "retry_after") ?? Seconds(root, "retryAfter") ?? Seconds(data, "retry_after") ?? Seconds(data, "retryAfter");
         string lower = message.ToLowerInvariant();
-        return new(code, message, reset, retry, RestrictedWords.Any(word => lower.Contains(word, StringComparison.Ordinal)));
+        bool restricted = RestrictedWords.Any(word => lower.Contains(word, StringComparison.Ordinal));
+        return new(code, Shorten(message, 300), reset, retry, restricted);
+    }
+
+    // Cuts at a character boundary, never between the halves of a surrogate pair.
+    internal static string Shorten(string text, int max)
+    {
+        if (text.Length <= max) return text;
+        int end = char.IsHighSurrogate(text[max - 1]) ? max - 1 : max;
+        return text[..end] + "…";
     }
 
     private static string Clean(string text) => new string(text.Select(c => char.IsControl(c) ? ' ' : c).ToArray()).Trim();
@@ -240,7 +262,20 @@ internal sealed record BuddyErrorDetail(int Code, string Message, DateTimeOffset
             try { return Plausible(unix > 100_000_000_000 ? DateTimeOffset.FromUnixTimeMilliseconds(unix) : DateTimeOffset.FromUnixTimeSeconds(unix), now); }
             catch (ArgumentOutOfRangeException) { return null; }
         }
-        return DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed) ? Plausible(parsed, now) : null;
+        string trimmed = text.Trim();
+        // A time without a zone is Beijing time, as the upstream writes it; the computer's own zone plays no part.
+        bool zoned = trimmed.EndsWith('Z') || trimmed.EndsWith('z') || trimmed.Length > 10 && (trimmed.IndexOf('+', 10) >= 0 || trimmed.IndexOf('-', 10) >= 0);
+        if (zoned) return DateTimeOffset.TryParse(trimmed, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed) ? Plausible(parsed, now) : null;
+        return BeijingWallClock(trimmed, now);
+    }
+
+    private static readonly string[] WallFormats = ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd'T'HH:mm:ss.FFFFFFF", "yyyy-MM-dd HH:mm:ss.FFFFFFF"];
+
+    private static DateTimeOffset? BeijingWallClock(string text, DateTimeOffset now, TimeSpan? offset = null)
+    {
+        if (!DateTime.TryParseExact(text, WallFormats, CultureInfo.InvariantCulture, DateTimeStyles.None, out var wall)) return null;
+        try { return Plausible(new DateTimeOffset(DateTime.SpecifyKind(wall, DateTimeKind.Unspecified), offset ?? TimeSpan.FromHours(8)), now); }
+        catch (ArgumentOutOfRangeException) { return null; }
     }
 
     private static DateTimeOffset? Wording(string message, DateTimeOffset now)
@@ -248,16 +283,13 @@ internal sealed record BuddyErrorDetail(int Code, string Message, DateTimeOffset
         Match match;
         try { match = ResetText.Match(message); } catch (RegexMatchTimeoutException) { return null; }
         if (!match.Success) return null;
-        string[] formats = ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm"];
-        if (!DateTime.TryParseExact(match.Groups[1].Value, formats, CultureInfo.InvariantCulture, DateTimeStyles.None, out var wall)) return null;
         var offset = TimeSpan.FromHours(8);
         if (match.Groups[3].Success && int.TryParse(match.Groups[3].Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int hours) && hours is >= -14 and <= 14)
         {
             int minutes = match.Groups[4].Success && int.TryParse(match.Groups[4].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int m) && m < 60 ? m : 0;
             offset = TimeSpan.FromMinutes(hours * 60 + Math.Sign(hours == 0 ? 1 : hours) * minutes);
         }
-        try { return Plausible(new DateTimeOffset(DateTime.SpecifyKind(wall, DateTimeKind.Unspecified), offset), now); }
-        catch (ArgumentOutOfRangeException) { return null; }
+        return BeijingWallClock(match.Groups[1].Value, now, offset);
     }
 
     private static TimeSpan? Seconds(JsonElement source, string field)

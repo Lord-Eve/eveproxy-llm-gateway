@@ -57,7 +57,8 @@ internal static class BuddyPoolChecks
         foreach (var shape in new[] { "http", "envelope", "frame" })
         {
             var settings = Fixture(pool: true, enabledB: true); var mock = new PoolBuddy();
-            string reset = ResetText(TimeSpan.FromMinutes(25), out var resetAt, english: shape == "envelope");
+            // The English envelope writes its own " UTC+8"; the HTTP case carries the suffix, the frame case none.
+            string reset = ResetText(TimeSpan.FromMinutes(25), out var resetAt, zone: shape == "http");
             string text = shape == "envelope" ? $"usage exceeds frequency limit, but don't worry, your usage will reset at {reset} UTC+8" : $"将在 {reset} 重置";
             mock.Script("a", shape switch { "http" => RateLimit(text), "envelope" => Envelope(6004, text), _ => Frame(6004, text) });
             await using var gateway = new BuddyGateway(settings, handler: mock); await gateway.StartAsync(); using var api = Api(settings);
@@ -189,18 +190,101 @@ internal static class BuddyPoolChecks
             using var response = await Send(api);
             Check((int)response.StatusCode == 429 && mock.Calls("b") == 0 && !(await response.Content.ReadAsStringAsync()).Contains("private upstream detail"), "Only the known codes may pass upstream wording through, and only 6004 switches accounts.");
         }
+        // Pool off covers both Buddy platforms: another platform may not keep several enabled accounts either.
+        {
+            var crossed = Fixture(pool: false, enabledB: false);
+            crossed.Accounts.Add(new Account { Provider = Providers.CodeBuddy, Name = "国内 1", RefreshToken = "fixture-pool-cn-refresh-1", BuddyUserId = "cn-1" });
+            crossed.Accounts.Add(new Account { Provider = Providers.CodeBuddy, Name = "国内 2", RefreshToken = "fixture-pool-cn-refresh-2", BuddyUserId = "cn-2" });
+            Check(Throws(() => crossed.Validate(false)), "Without the pool, a second Buddy platform with two enabled accounts must be refused even while the other one is selected.");
+            crossed.BuddyPool = true; crossed.Validate(false);
+        }
+
+        // Upstream wording is redacted before it reaches the log or the client.
+        {
+            var settings = Fixture(pool: false, enabledB: false); var mock = new PoolBuddy(); var logs = new ConcurrentQueue<string>();
+            var account = settings.Accounts[0]; account.BuddyEnterpriseId = "fixture-enterprise-a";
+            mock.Script("a",
+                Json(new { code = 11128, msg = $"rejected for {account.BuddyUserId} in {account.BuddyEnterpriseId}" }, HttpStatusCode.BadRequest),
+                Json(new { code = 14003, msg = "busy, retry with Bearer fixture-leaked-token", retry_after = 600 }, HttpStatusCode.TooManyRequests));
+            await using var gateway = new BuddyGateway(settings, handler: mock, log: logs.Enqueue); await gateway.StartAsync(); using var api = Api(settings);
+            using (var rejected = await Send(api))
+            {
+                string body = await rejected.Content.ReadAsStringAsync();
+                Check((int)rejected.StatusCode == 400 && body.Contains("rejected for [已隐藏] in [已隐藏]") && !body.Contains(account.BuddyUserId) && !body.Contains(account.BuddyEnterpriseId),
+                    "Account identifiers in upstream wording must be hidden from the client: " + body);
+            }
+            using (var busy = await Send(api))
+            {
+                string body = await busy.Content.ReadAsStringAsync();
+                Check((int)busy.StatusCode == 429 && !body.Contains("fixture-leaked-token"), "A line carrying authorization material must not reach the client: " + body);
+            }
+            string all = string.Join('\n', logs);
+            Check(all.Contains("rejected for [已隐藏] in [已隐藏]") && !all.Contains(account.BuddyUserId) && !all.Contains(account.BuddyEnterpriseId) && !all.Contains("fixture-leaked-token"),
+                "Upstream wording must pass the log redaction: " + all);
+        }
+
+        // Parsing edges: a zoneless resetAt is Beijing time; a reset written after 300 characters still counts;
+        // the code may be nested in "error" or written as a string, also in a stream frame.
+        {
+            var now = DateTimeOffset.UtcNow;
+            string zoneless = ResetText(TimeSpan.FromMinutes(45), out var zonelessAt);
+            string late = ResetText(TimeSpan.FromMinutes(35), out var lateAt);
+            var cases = new (string Name, Func<HttpResponseMessage> Response, DateTimeOffset Expected)[]
+            {
+                ("zoneless resetAt", Json(new { code = 6004, msg = "limited", resetAt = zoneless }, HttpStatusCode.TooManyRequests), zonelessAt),
+                ("reset past 300 characters", Json(new { code = 6004, msg = new string('x', 400), displayMsg = new { zh = $"您的使用量已超出频率限制，将于 {late} 重置" } }, HttpStatusCode.TooManyRequests), lateAt),
+                ("nested string code", Json(new { error = new { code = "6004", message = $"将在 {zoneless} 重置" } }, HttpStatusCode.TooManyRequests), zonelessAt),
+                ("string code in a frame", () => new(HttpStatusCode.OK) { Content = new StringContent("data: " + JsonSerializer.Serialize(new { code = "6004", msg = $"将在 {late} 重置" }) + "\n\n", Encoding.UTF8, "text/event-stream") }, lateAt),
+            };
+            foreach (var example in cases)
+            {
+                var settings = Fixture(pool: true, enabledB: true); var mock = new PoolBuddy();
+                mock.Script("a", example.Response);
+                await using var gateway = new BuddyGateway(settings, handler: mock); await gateway.StartAsync(); using var api = Api(settings);
+                using var response = await Send(api);
+                var cooled = gateway.Snapshot().Accounts[0].Cooldowns;
+                Check(response.IsSuccessStatusCode && mock.Calls("b") == 1 && cooled.Count == 1 && Math.Abs((cooled[0].Until - example.Expected).TotalSeconds) < 1,
+                    $"6004 parsing ({example.Name}) must cool until the written reset: {string.Join(",", cooled.Select(c => c.Until.ToString("O")))}");
+            }
+            var restrictedLate = Fixture(pool: true, enabledB: true); var lateMock = new PoolBuddy(); var marked = new ConcurrentBag<string>();
+            lateMock.Script("a", Json(new { code = 11140, msg = new string('x', 400), displayMsg = new { zh = "账号受限" } }, HttpStatusCode.OK));
+            await using (var gateway = new BuddyGateway(restrictedLate, handler: lateMock, restrict: marked.Add))
+            {
+                await gateway.StartAsync(); using var api = Api(restrictedLate);
+                using var response = await Send(api);
+                string body = await response.Content.ReadAsStringAsync();
+                Check((int)response.StatusCode == 403 && marked.Count == 1 && !body.Contains(new string('x', 301)), "Restriction wording after 300 characters must still be recognised while the shown text stays short.");
+            }
+            string emoji = new string('x', 299) + "😀" + "tail";
+            string cut = BuddyErrorDetailShorten(emoji);
+            Check(!char.IsHighSurrogate(cut[^2]) && cut.EndsWith("…"), "Shortening must not split a surrogate pair.");
+        }
+
+        // A 14003 retry on the same account does not take a second hourly allowance.
+        {
+            var settings = Fixture(pool: false, enabledB: false); settings.HourlyQuota = 1; var mock = new PoolBuddy();
+            mock.Script("a", Json(new { code = 14003, msg = "too many requests", retry_after = 0 }, HttpStatusCode.TooManyRequests));
+            await using var gateway = new BuddyGateway(settings, handler: mock); await gateway.StartAsync(); using var api = Api(settings);
+            using (var response = await Send(api)) Check(response.IsSuccessStatusCode && mock.Calls("a") == 2, "With one request left this hour, the 14003 retry must still be sent.");
+            using (var next = await Send(api)) Check((int)next.StatusCode == 429 && mock.Calls("a") == 2, "The retried request must count once against the hourly limit.");
+        }
         return checks;
     }
+
+    // BuddyErrorDetail is internal; its shortening is reached through the gateway's own refusal text.
+    private static string BuddyErrorDetailShorten(string text) =>
+        (string)typeof(BuddyGateway).Assembly.GetType("EveProxy.Gateway.BuddyErrorDetail")!.GetMethod("Shorten", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!.Invoke(null, [text, 300])!;
 
     private const string Model = "deepseek-v4.1-flash";
     private static bool Throws(Action action) { try { action(); return false; } catch (ArgumentException) { return true; } }
 
     // A Beijing wall clock this far ahead, written the way the upstream writes it.
-    private static string ResetText(TimeSpan ahead, out DateTimeOffset at, bool english = false)
+    // zone adds the " UTC+8" suffix the upstream sometimes writes; without it the time is still Beijing time.
+    private static string ResetText(TimeSpan ahead, out DateTimeOffset at, bool zone = false)
     {
         var target = DateTimeOffset.UtcNow + ahead; target = target.AddTicks(-(target.Ticks % TimeSpan.TicksPerSecond));
         at = target;
-        return TimeZoneInfo.ConvertTime(target, Beijing).ToString(english ? "yyyy-MM-dd HH:mm:ss" : "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + (english ? "" : " UTC+8");
+        return TimeZoneInfo.ConvertTime(target, Beijing).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + (zone ? " UTC+8" : "");
     }
 
     private static Settings Fixture(bool pool, bool enabledB, bool roundRobin = false) => new()

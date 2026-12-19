@@ -123,6 +123,12 @@ public sealed class Settings
         foreach (var model in new[] { CodeBuddyModel, WorkBuddyModel })
             if (string.IsNullOrWhiteSpace(model) || model.Length > 160 || model.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('-' or '.' or '_' or '/' or ':'))) throw new ArgumentException("CodeBuddy / WorkBuddy 模型名格式无效。");
         if (string.IsNullOrWhiteSpace(DeepAiModel) || DeepAiModel.Length > 160 || DeepAiModel.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('-' or '.' or '_' or '/' or ':'))) throw new ArgumentException("DeepAI Code 模型名格式无效。");
+        // BuddyPool covers both CodeBuddy and WorkBuddy, so without it neither may keep several enabled accounts,
+        // whichever channel is selected; otherwise a channel could be saved into a state it cannot be opened from.
+        if (!BuddyPool)
+            foreach (string buddy in new[] { Providers.CodeBuddy, Providers.WorkBuddy })
+                if (Accounts.Count(a => a.Enabled && a.Provider == buddy) > 1)
+                    throw new ArgumentException($"{Providers.DisplayName(buddy)}号池未开启，每次只能启用一个账号。请先停用其他同平台账号，或在“模型与通道参数”中打开号池。");
         var enabled = Accounts.Where(a => a.Enabled && a.Provider == Provider).ToList();
         if (requireAccount && enabled.Count == 0) throw new ArgumentException($"请先添加并启用一个{ProviderName}账号。");
         if (Provider == Providers.DeepAi)
@@ -139,7 +145,6 @@ public sealed class Settings
         }
         if (Providers.IsBuddy(Provider))
         {
-            if (enabled.Count > 1 && !BuddyPool) throw new ArgumentException($"{ProviderName}号池未开启，每次只能启用一个账号。请先停用其他同平台账号，或在“模型与通道参数”中打开号池。");
             if (enabled.Where(a => a.BuddyUserId.Length > 0).GroupBy(a => a.BuddyUserId, StringComparer.Ordinal).Any(g => g.Count() > 1))
                 throw new ArgumentException($"启用的{ProviderName}账号中有两个属于同一个用户，请只保留一个。");
             foreach (var a in enabled)

@@ -285,8 +285,9 @@ public sealed class BuddyClient(HttpClient http, Account account, Action<string,
                 JsonObject frame;
                 try { frame = JsonNode.Parse(payload) as JsonObject ?? throw new JsonException(); }
                 catch (JsonException) { throw new UpstreamException(502, "Buddy 返回了无效的对话数据帧。"); }
-                if (frame["code"] is JsonValue gate && gate.TryGetValue<int>(out int gateCode) && gateCode == BuddyHttp.ModelNotInPlan) throw BuddyHttp.PlanRestricted(product);
-                if (frame.ContainsKey("error") || frame["code"] is JsonValue business && business.TryGetValue<int>(out int code) && code != 0)
+                int frameCode = BuddyHttp.FrameCode(frame);
+                if (frameCode == BuddyHttp.ModelNotInPlan) throw BuddyHttp.PlanRestricted(product);
+                if (frame.ContainsKey("error") || frameCode != 0)
                 {
                     var detail = BuddyErrorDetail.Parse(JsonSerializer.SerializeToElement(frame));
                     if (detail.Code is BuddyHttp.RateLimited or BuddyHttp.ModelBusy or BuddyHttp.AccountRestricted or BuddyHttp.ChannelRejected)
