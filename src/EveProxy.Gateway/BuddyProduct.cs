@@ -10,7 +10,7 @@ namespace EveProxy.Gateway;
 // 6fa74723d42ff605d1de349589c21a1ac4eb7ba2 (MIT). No upstream runtime is used.
 public sealed record BuddyProduct(string Provider, string Name, string Endpoint, string Platform, string ProductCode)
 {
-    public const string ClientVersion = "1.5.2";
+    public const string ClientVersion = "1.5.3";
     // The official client versions these requests stand for. WorkBuddy's follows the newest entry of the official
     // international changelog (workbuddy.ai/docs/workbuddy/Changelog, read 2026-12-18); confirm against a capture of
     // the official client before a release, since the upstream answers 12403 to a UA it cannot parse.

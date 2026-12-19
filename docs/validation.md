@@ -1,5 +1,23 @@
 # 验证记录
 
+## v1.5.3 网关边界修复、历史回归补全与形式化不变式扩展
+
+2026-12-19，先提交修复、回归检查与形式化证明（`dc6831d`），再同步版本号、更新记录、发版说明并重新生成 `Extracted.lean` 准备发布 `v1.5.3`。
+
+本地（Windows 11 x64 + WSL Ubuntu Lean 4.36.0）通过的检查（全部使用临时目录、虚构凭据与本地模拟上游，不连接真实账号）：
+
+- 330 项核心检查（原 311，新增 `UpdateLookup` 429/代理隧道重试与 `COM¹²³`/`LPT¹²³` 上标设备名检查）、37 项 Windows 原生检查、18 项真实引擎契约检查。
+- 125 项智谱清言检查（原 111，新增复用会话覆盖清理、续接 504 不重发、502/503 繁忙提示、工具日志 800 字符截断与脱敏、流式生图 Markdown 链接、>1 MB 本地请求体、刷新令牌轮换瞬时保存失败重试）。
+- 65 项 Grok 检查（原 55，新增 `grok-4.5`/`grok-4.7` 推理强度校验、HTTP 422 与错误字段白名单/16 KiB 截断、>1 MB 本地请求体、`gate.WaitAsync` 后 `state == 3` 并发锁死、启动失败释放回环端口）。
+- 427 项 Buddy 检查（原 417，新增经由 `BuddyGateway` 的 `11158` HTTP/SSE 403 且 `invalid == 0`、流式已开始后 `11140`/`6004` 不重发且记录状态、HTTP 200 JSON 信封嵌套 `error.code`、时钟越过 `resetAt` 时单次请求不回选已试账号）。
+- 206 项 DeepAI Code 检查（原 202，新增未声明 `input` 时 `supports_images: null` 且允许传图、队列满 8 时先于读请求体返回 429）。
+- 323 项 WPF 界面检查（原 310，新增 `UpdateState` 四态、`PageHost` UIA 窗格与切页、切通道清 `startFailure` 保账号、`App.OnStartup` 非入口守卫、`UpdateChecker` 双原因汇总、关号池同步关轮询与停用双平台多余账号、`MarkBuddyRestricted` 与手动启用清标记）。
+- 40 项更新检查（原 38，新增 `CleanStaleTemporaries` 拒绝 `.git` 目录、回滚重试瞬时文件占用）。
+- 新增 29 项回归断言均逐一执行了回退对应修复的变异实证（29/29 撤回后失败、恢复后通过）。
+- 形式化验证：107 条 Lean 4.36.0 定理（45 条对照 `extract_architecture.py` 提取的源码事实，新增 `Domain/Invariants.lean` 覆盖通道、OAuth、域隔离、脱敏、更新跳转、号池与四项修复守卫）；16 个 TLC 模型配置（新增 `GatewaySlot`、`TokenRotation`、`BuddyPool` 及其 4 个反例配置）。
+
+未在本地完成的部分：未用真实账号发送对话；本机终端会话的 UIA 权限/状态触发 COM `0x80040201`，`EveProxy.E2E` 与发布包打包校验交由 GitHub Actions `release.yml` 在 `windows-latest` 上执行。
+
 ## v1.5.2 Buddy 号池与按上游错误码处理
 
 2026-12-19，Lord-Eve/eveproxy-llm-gateway#29 压缩合并为 `bb3a5ae`，通过了 GitHub Actions（[CI 记录](https://github.com/Lord-Eve/eveproxy-llm-gateway/actions/runs/50422711383)）。
