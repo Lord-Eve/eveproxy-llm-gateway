@@ -1,5 +1,7 @@
+using System.Globalization;
 using System.Net.Http.Headers;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using EveProxy.Core;
 
 namespace EveProxy.Gateway;
@@ -9,8 +11,12 @@ namespace EveProxy.Gateway;
 public sealed record BuddyProduct(string Provider, string Name, string Endpoint, string Platform, string ProductCode)
 {
     public const string ClientVersion = "1.5.1";
+    // The official client versions these requests stand for. WorkBuddy's follows the newest entry of the official
+    // international changelog (workbuddy.ai/docs/workbuddy/Changelog, read 2026-12-18); confirm against a capture of
+    // the official client before a release, since the upstream answers 12403 to a UA it cannot parse.
+    public const string CodeBuddyProtocolVersion = "1.106.1", WorkBuddyProtocolVersion = "5.12.5";
     public string Host => new Uri(Endpoint).Host;
-    public string ProtocolVersion => Provider == Providers.CodeBuddy ? "1.106.1" : "5.5.2";
+    public string ProtocolVersion => Provider == Providers.CodeBuddy ? CodeBuddyProtocolVersion : WorkBuddyProtocolVersion;
     public string AttributionName => Provider == Providers.CodeBuddy ? "CodeBuddy" : "WorkBuddy";
     public string UserAgent(string? model = null)
     {
@@ -35,8 +41,6 @@ public sealed record BuddyProduct(string Provider, string Name, string Endpoint,
         // The upstream parses these product/version identifiers (12403 if its UA
         // cannot be parsed). They describe protocol compatibility, not our app version.
         request.Headers.UserAgent.ParseAdd(UserAgent(control ? null : model));
-        // Sent upstream under this name since the identity fix; kept unchanged across the EveProxy rename.
-        request.Headers.Add("X-DeepSeekDesktop-Version", ClientVersion);
         request.Headers.Add("X-Domain", Host);
         request.Headers.Add("X-Product-Code", ProductCode);
         request.Headers.Add("X-Product", control ? "SaaS" : AttributionName);
@@ -124,10 +128,13 @@ internal static class BuddyHttp
 
     internal static async Task<UpstreamException> ErrorAsync(BuddyProduct product, HttpResponseMessage response, CancellationToken cancellation, bool refresh = false)
     {
-        int code = 0;
-        try { using var body = await ReadJsonAsync(response, cancellation); code = Code(body.RootElement); }
+        var detail = BuddyErrorDetail.Empty;
+        try { using var body = await ReadJsonAsync(response, cancellation); detail = BuddyErrorDetail.Parse(body.RootElement); }
         catch (UpstreamException) { } // An HTML error page must retain its HTTP status.
-        return Failure(product, (int)response.StatusCode, code, refresh);
+        catch (JsonException) { }
+        if (detail.RetryAfter == null && response.Headers.RetryAfter is { } header)
+            detail = detail with { RetryAfter = header.Delta ?? (header.Date is { } date ? date - DateTimeOffset.UtcNow : null) };
+        return Failure(product, (int)response.StatusCode, detail.Code, refresh, detail);
     }
 
     internal static string Field(string value, string label, bool required = false, int max = 1024)
@@ -137,14 +144,32 @@ internal static class BuddyHttp
         return value;
     }
 
-    internal static UpstreamException Failure(BuddyProduct product, int status, int code = 0, bool refresh = false)
+    // Upstream codes whose wording the gateway keeps and acts on (see docs/buddy.md).
+    internal const int RateLimited = 6004, ModelBusy = 14003, AccountRestricted = 11140, ChannelRejected = 11128;
+
+    internal static UpstreamException Failure(BuddyProduct product, int status, int code = 0, bool refresh = false, BuddyErrorDetail? detail = null)
     {
         if (code == 12403) return new UpstreamException(502, product.Name + "上游拒绝客户端版本标识，请更新 EveProxy 后重试（上游代码 12403）。");
         if (code == ModelNotInPlan) return PlanRestricted(product);
+        string original = detail?.Message is { Length: > 0 } text ? "上游原文：" + text : "上游没有给出说明。";
+        switch (code)
+        {
+            case RateLimited:
+                return new BuddyUpstreamException(429, $"{product.Name}请求频率或每日额度已达上限（上游代码 6004）。{original}", code, detail?.Message ?? "", detail?.ResetAt, detail?.RetryAfter);
+            case ModelBusy:
+                return new BuddyUpstreamException(429, $"{product.Name}当前模型繁忙（上游代码 14003），可稍后重试或换用其他模型。{original}", code, detail?.Message ?? "", null, detail?.RetryAfter);
+            case ChannelRejected:
+                return new BuddyUpstreamException(400, $"{product.Name}渠道校验没有通过（上游代码 11128），本次未换号重试。{original}", code, detail?.Message ?? "", null, null);
+            case AccountRestricted when status == 403 || detail?.Restricted == true:
+                return new BuddyUpstreamException(403, $"{product.Name}账号受限，需要向官方申诉（上游代码 11140）；该账号已停用，重新登录通常不能解除。{original}", code, detail?.Message ?? "", null, null, restricted: true);
+            case AccountRestricted:
+                // 11140 also carries content-review and provider rate-limit wording; those are not an account ban.
+                return new BuddyUpstreamException(status is >= 400 and < 500 ? status : 502, $"{product.Name}请求被上游拒绝（上游代码 11140），账号未停用。{original}", code, detail?.Message ?? "", null, null);
+        }
         string suffix = code == 0 ? "" : $"（上游代码 {code}）";
         int classification = status is >= 200 and < 300 && code is 401 or 403 or 429 ? code : status;
         int mapped = classification is 400 or 402 or 403 or 422 or 426 or 429 ? classification : classification == 401 ? 401 : 502;
-        string detail = classification switch
+        string detailText = classification switch
         {
             401 => "授权已失效，请重新登录。",
             403 when refresh => "刷新授权被拒绝，请重新登录。",
@@ -156,6 +181,88 @@ internal static class BuddyHttp
             _ => $"上游请求失败（HTTP {status}）。"
         };
         if (refresh && classification is 401 or 403) mapped = 401;
-        return new UpstreamException(mapped, product.Name + detail + suffix);
+        return new UpstreamException(mapped, product.Name + detailText + suffix);
+    }
+}
+
+// A refusal whose upstream code the pool acts on: 6004 cools the account for the model, 14003 waits once,
+// 11140 (restricted) disables the account and pauses the pool, 11128 is returned as it is.
+public sealed class BuddyUpstreamException(int status, string message, int code, string upstreamMessage, DateTimeOffset? resetAt, TimeSpan? retryAfter, bool restricted = false)
+    : UpstreamException(status, message)
+{
+    public int Code { get; } = code;
+    public string UpstreamMessage { get; } = upstreamMessage;
+    public DateTimeOffset? ResetAt { get; } = resetAt;
+    public TimeSpan? RetryAfter { get; } = retryAfter;
+    public bool Restricted { get; } = restricted;
+}
+
+internal sealed record BuddyErrorDetail(int Code, string Message, DateTimeOffset? ResetAt, TimeSpan? RetryAfter, bool Restricted)
+{
+    internal static readonly BuddyErrorDetail Empty = new(0, "", null, null, false);
+    // Reset wall clocks in the wording: "将在 2026-10-05 20:00:00 重置", "将于 … 重置", "reset at 2026-10-23 20:00:00 UTC+8".
+    // Without a zone the time is Beijing time, as the upstream writes it.
+    private static readonly Regex ResetText = new(@"(?:将[在于]|reset\s+at)\s*(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?)\s*(?:\(?\s*(UTC|GMT)\s*([+-]\d{1,2})(?::?(\d{2}))?\s*\)?)?", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(200));
+    private static readonly string[] RestrictedWords = ["request illegal", "account has been restricted", "unusual activity", "账号存在异常行为", "账号受限"];
+
+    internal static BuddyErrorDetail Parse(JsonElement root, DateTimeOffset? now = null)
+    {
+        if (root.ValueKind != JsonValueKind.Object) return Empty;
+        var clock = now ?? DateTimeOffset.UtcNow;
+        int code = BuddyHttp.Code(root);
+        var data = BuddyHttp.Data(root);
+        string message = BuddyHttp.Text(root, "msg");
+        if (message.Length == 0) message = BuddyHttp.Text(root, "message");
+        if (message.Length == 0 && root.TryGetProperty("error", out var error)) message = error.ValueKind == JsonValueKind.String ? error.GetString()! : BuddyHttp.Text(error, "message");
+        string display = root.TryGetProperty("displayMsg", out var shown) ? BuddyHttp.Text(shown, "zh") : "";
+        message = Clean(message);
+        display = Clean(display);
+        if (display.Length > 0 && !message.Contains(display, StringComparison.Ordinal)) message = message.Length == 0 ? display : $"{message}（{display}）";
+        if (message.Length > 300) message = message[..300] + "…";
+
+        DateTimeOffset? reset = Instant(root, "resetAt", clock) ?? Instant(root, "reset_at", clock) ?? Instant(data, "resetAt", clock) ?? Instant(data, "reset_at", clock) ?? Wording(message, clock);
+        TimeSpan? retry = Seconds(root, "retry_after") ?? Seconds(root, "retryAfter") ?? Seconds(data, "retry_after") ?? Seconds(data, "retryAfter");
+        string lower = message.ToLowerInvariant();
+        return new(code, message, reset, retry, RestrictedWords.Any(word => lower.Contains(word, StringComparison.Ordinal)));
+    }
+
+    private static string Clean(string text) => new string(text.Select(c => char.IsControl(c) ? ' ' : c).ToArray()).Trim();
+
+    // A reset in the past or more than eight days ahead is not trusted; the caller then uses its default.
+    private static DateTimeOffset? Plausible(DateTimeOffset value, DateTimeOffset now) => value > now && value <= now.AddDays(8) ? value : null;
+
+    private static DateTimeOffset? Instant(JsonElement source, string field, DateTimeOffset now)
+    {
+        string text = BuddyHttp.Text(source, field);
+        if (text.Length == 0) return null;
+        if (long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out long unix))
+        {
+            try { return Plausible(unix > 100_000_000_000 ? DateTimeOffset.FromUnixTimeMilliseconds(unix) : DateTimeOffset.FromUnixTimeSeconds(unix), now); }
+            catch (ArgumentOutOfRangeException) { return null; }
+        }
+        return DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed) ? Plausible(parsed, now) : null;
+    }
+
+    private static DateTimeOffset? Wording(string message, DateTimeOffset now)
+    {
+        Match match;
+        try { match = ResetText.Match(message); } catch (RegexMatchTimeoutException) { return null; }
+        if (!match.Success) return null;
+        string[] formats = ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm"];
+        if (!DateTime.TryParseExact(match.Groups[1].Value, formats, CultureInfo.InvariantCulture, DateTimeStyles.None, out var wall)) return null;
+        var offset = TimeSpan.FromHours(8);
+        if (match.Groups[3].Success && int.TryParse(match.Groups[3].Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int hours) && hours is >= -14 and <= 14)
+        {
+            int minutes = match.Groups[4].Success && int.TryParse(match.Groups[4].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int m) && m < 60 ? m : 0;
+            offset = TimeSpan.FromMinutes(hours * 60 + Math.Sign(hours == 0 ? 1 : hours) * minutes);
+        }
+        try { return Plausible(new DateTimeOffset(DateTime.SpecifyKind(wall, DateTimeKind.Unspecified), offset), now); }
+        catch (ArgumentOutOfRangeException) { return null; }
+    }
+
+    private static TimeSpan? Seconds(JsonElement source, string field)
+    {
+        string text = BuddyHttp.Text(source, field);
+        return double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double seconds) && seconds is >= 0 and <= 86400 ? TimeSpan.FromSeconds(seconds) : null;
     }
 }

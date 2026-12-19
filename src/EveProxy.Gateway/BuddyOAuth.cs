@@ -32,7 +32,7 @@ public sealed class BuddyOAuth(HttpClient http, string provider)
         {
             var builder = new UriBuilder(url);
             var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(builder.Query);
-            query["version"] = "5.5.2";
+            query["version"] = BuddyProduct.WorkBuddyProtocolVersion;
             query["loginSessionId"] = Guid.NewGuid().ToString();
             builder.Query = string.Join('&', query.SelectMany(pair => pair.Value.Select(value => Uri.EscapeDataString(pair.Key) + "=" + Uri.EscapeDataString(value ?? ""))));
             url = builder.Uri;

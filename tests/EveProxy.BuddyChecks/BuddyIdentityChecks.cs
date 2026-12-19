@@ -8,8 +8,8 @@ using EveProxy.Gateway;
 internal static class BuddyIdentityChecks
 {
     private const string DomesticUa = "CodeBuddyIDE/1.106.1";
-    private const string InternationalUa = "WorkBuddy/5.5.2 WorkBuddy AI/5.5.2 CLI/5.5.2";
-    private const string InternationalDomesticModelUa = "WorkBuddy/5.5.2 WorkBuddy/5.5.2 CLI/5.5.2";
+    private const string InternationalUa = "WorkBuddy/5.12.5 WorkBuddy AI/5.12.5 CLI/5.12.5";
+    private const string InternationalDomesticModelUa = "WorkBuddy/5.12.5 WorkBuddy/5.12.5 CLI/5.12.5";
 
     public static async Task<int> RunAsync()
     {
@@ -20,7 +20,7 @@ internal static class BuddyIdentityChecks
             var product = BuddyProduct.ForProvider(provider);
             string expectedUa = provider == Providers.CodeBuddy ? DomesticUa : InternationalUa;
             string expectedProduct = provider == Providers.CodeBuddy ? "CodeBuddy" : "WorkBuddy";
-            string expectedVersion = provider == Providers.CodeBuddy ? "1.106.1" : "5.5.2";
+            string expectedVersion = provider == Providers.CodeBuddy ? "1.106.1" : "5.12.5";
             var routes = new HashSet<string>(StringComparer.Ordinal);
             using var http = new HttpClient(new MockHandler(request =>
             {
@@ -28,6 +28,7 @@ internal static class BuddyIdentityChecks
                 // Real /v3/config can return 12403 when the coding-client UA cannot
                 // be parsed. The fixture enforces that contract without a live account.
                 if (Header(request, "User-Agent") != expectedUa) return Rejected();
+                Check(!request.Headers.Contains("X-DeepSeekDesktop-Version") && !request.Headers.Any(h => h.Key.Contains("EveProxy", StringComparison.OrdinalIgnoreCase) || h.Key.Contains("DeepSeekDesktop", StringComparison.OrdinalIgnoreCase)), "Control requests must not carry a header the official client never sends.");
                 Check(Header(request, "X-Domain") == product.Host && Header(request, "X-Product-Code") == product.ProductCode && Header(request, "X-Product") == "SaaS", "Authentication, catalogs and balance must retain regional control-plane headers.");
                 string path = request.RequestUri.AbsolutePath; routes.Add(path);
                 return path switch
@@ -93,6 +94,7 @@ internal static class BuddyIdentityChecks
                 Check(request.RequestUri!.Host == product.Host && request.RequestUri.AbsolutePath == "/v2/chat/completions", "Chat compatibility must retain the correct regional inference endpoint.");
                 Check(Header(request, "User-Agent") == example.Ua && product.UserAgent(example.Model) == example.Ua, "Chat must select the model-family UA from the selected regional product.");
                 Check(Header(request, "X-Product") == product.AttributionName && Header(request, "X-IDE-Name") == product.AttributionName && Header(request, "X-IDE-Type") == product.AttributionName && Header(request, "X-IDE-Version") == product.ProtocolVersion, "Chat attribution and client-version headers must match the protocol product rather than the application name/version.");
+                Check(!request.Headers.Contains("X-DeepSeekDesktop-Version"), "Chat requests must not carry the X-DeepSeekDesktop-Version header the official client never sends.");
                 Check(Header(request, "X-Product-Code") == product.ProductCode && Header(request, "X-Domain") == product.Host && request.Headers.Authorization?.Parameter == "fixture-identity-access-only", "Changing protocol identity must not move credentials between regions or change their value.");
                 return Stream();
             }));

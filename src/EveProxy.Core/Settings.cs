@@ -23,6 +23,9 @@ public sealed class Account
     public string Password { get; set; } = "";
     public string DeviceId { get; set; } = "";
     public bool Enabled { get; set; } = true;
+    // Set when CodeBuddy / WorkBuddy answered 11140 (account restricted): the account was disabled and needs an appeal.
+    // Re-enabling the account by hand clears it.
+    public bool BuddyRestricted { get; set; }
     public override string ToString() => $"{(Enabled ? "●" : "○")}  {Name}" + (Provider == Providers.DeepSeek ? $"  ·  {Login}" : "  ·  " + Providers.DisplayName(Provider));
 }
 
@@ -93,6 +96,10 @@ public sealed class Settings
     // Qingyan web: deep thinking (chat_mode zero) is slower; conversation reuse sends only the new turns.
     public bool QingyanThinking { get; set; }
     public bool QingyanReuseConversation { get; set; }
+    // CodeBuddy / WorkBuddy account pool: off keeps one enabled account per platform. On allows several; requests then
+    // stay on one account until it cools down, or rotate per request when BuddyRoundRobin is also on.
+    public bool BuddyPool { get; set; }
+    public bool BuddyRoundRobin { get; set; }
     public string ProxyUrl { get; set; } = "";
     public bool DarkTheme { get; set; }
     private List<string> providerOrder = Providers.DefaultOrder.ToList();
@@ -132,7 +139,9 @@ public sealed class Settings
         }
         if (Providers.IsBuddy(Provider))
         {
-            if (enabled.Count > 1) throw new ArgumentException($"{ProviderName}目前每次启用一个账号，请先停用其他同平台账号。");
+            if (enabled.Count > 1 && !BuddyPool) throw new ArgumentException($"{ProviderName}号池未开启，每次只能启用一个账号。请先停用其他同平台账号，或在“模型与通道参数”中打开号池。");
+            if (enabled.Where(a => a.BuddyUserId.Length > 0).GroupBy(a => a.BuddyUserId, StringComparer.Ordinal).Any(g => g.Count() > 1))
+                throw new ArgumentException($"启用的{ProviderName}账号中有两个属于同一个用户，请只保留一个。");
             foreach (var a in enabled)
             {
                 if (string.IsNullOrWhiteSpace(a.Id) || a.RefreshToken.Length < 16 || a.RefreshToken.Any(c => c < 33 || c > 126) || a.AccessToken.Any(c => c < 33 || c > 126) || a.TokenExpiresAt < 0 || a.BuddyRefreshExpiresAt < 0)

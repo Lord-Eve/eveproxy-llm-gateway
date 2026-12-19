@@ -10,29 +10,38 @@ public sealed class BuddyGateway : ILocalGateway
 {
     private readonly Settings settings;
     private readonly HttpClient http;
-    private readonly BuddyClient client;
-    private readonly Action<string>? log;
-    private readonly TimeSpan requestTimeout, queueTimeout;
+    private readonly Slot[] slots;
+    private readonly Action<string>? log, restrict;
+    private readonly TimeSpan requestTimeout, queueTimeout, busyWaitCap;
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly CancellationTokenSource lifetime = new();
-    private readonly Queue<DateTimeOffset> requests = new();
+    private readonly object poolLock = new();
+    private readonly Func<DateTimeOffset> clock;
     private WebApplication? app;
     private IReadOnlyList<BuddyModel> models = [];
     private bool ready;
-    private int state, total, success, failed, waiting;
+    private int cursor, total, success, failed, waiting;
+    private DateTimeOffset pausedUntil;
     public bool IsRunning => app != null && !lifetime.IsCancellationRequested;
+    // 6004 without a readable reset time, and the pause after 11140, as the work order sets them.
+    public static readonly TimeSpan DefaultCooldown = TimeSpan.FromHours(1), RestrictionPause = TimeSpan.FromMinutes(30);
 
-    public BuddyGateway(Settings settings, Action<string, BuddyTokens>? persist = null, Action<string>? log = null, HttpMessageHandler? handler = null, TimeSpan? requestTimeout = null, TimeSpan? queueTimeout = null)
+    // restrict receives the id of an account the upstream restricted (11140); the caller disables it and saves that.
+    public BuddyGateway(Settings settings, Action<string, BuddyTokens>? persist = null, Action<string>? log = null, HttpMessageHandler? handler = null, TimeSpan? requestTimeout = null, TimeSpan? queueTimeout = null,
+        Action<string>? restrict = null, Func<DateTimeOffset>? clock = null, TimeSpan? busyWaitCap = null)
     {
         settings.Validate();
         if (settings.Provider is not (Providers.CodeBuddy or Providers.WorkBuddy)) throw new ArgumentException("Buddy 服务需要选择 CodeBuddy 国内版或 WorkBuddy 国际版。");
-        this.settings = settings.Clone(); this.log = log;
+        this.settings = settings.Clone(); this.log = log; this.restrict = restrict; this.clock = clock ?? (() => DateTimeOffset.UtcNow);
         this.requestTimeout = requestTimeout ?? TimeSpan.FromMinutes(3);
         this.queueTimeout = queueTimeout ?? TimeSpan.FromMinutes(3);
+        this.busyWaitCap = busyWaitCap ?? TimeSpan.FromSeconds(60);
         if (this.requestTimeout <= TimeSpan.Zero || this.requestTimeout.TotalMilliseconds > uint.MaxValue - 1 || this.queueTimeout <= TimeSpan.Zero || this.queueTimeout.TotalMilliseconds > uint.MaxValue - 1)
             throw new ArgumentOutOfRangeException(nameof(requestTimeout), "请求和排队超时必须为有效的正时间。");
         http = GatewayHttp.CreateClient(settings.ProxyUrl, TimeSpan.FromMinutes(3), handler);
-        client = new(http, this.settings.Accounts.Single(a => a.Provider == settings.Provider && a.Enabled), persist);
+        // Validate() allows several enabled accounts only with the pool on; without it this is the one account.
+        slots = this.settings.Accounts.Where(a => a.Provider == settings.Provider && a.Enabled)
+            .Select(a => new Slot(new BuddyClient(http, a, persist))).ToArray();
     }
 
     public async Task StartAsync(CancellationToken cancellation = default)
@@ -44,20 +53,51 @@ public sealed class BuddyGateway : ILocalGateway
         {
             await app.StartAsync(cancellation);
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation, lifetime.Token);
-            await client.EnsureAccessAsync(linked.Token); models = await client.FetchModelsAsync(linked.Token);
+            // The catalog comes from the first account whose authorization works; the others are refreshed on use.
+            // An account whose authorization was refused is set aside; any other failure stops the start.
+            UpstreamException? refused = null;
+            foreach (var slot in slots)
+            {
+                try { await slot.Client.EnsureAccessAsync(linked.Token); models = await slot.Client.FetchModelsAsync(linked.Token); break; }
+                catch (UpstreamException ex) when (ex.Status == 401 && slots.Length > 1) { refused = ex; slot.Invalid = true; log?.Invoke($"账号「{slot.Client.Account.Name}」授权已失效，号池跳过该账号。"); }
+            }
+            if (slots.All(slot => slot.Invalid)) throw refused ?? new UpstreamException(401, settings.ProviderName + "授权已失效，请重新登录。");
             if (models.Count == 0) throw new UpstreamException(502, "Buddy 没有返回当前账号的可用模型，请确认授权和模型权限。");
-            ready = true; log?.Invoke($"{settings.ProviderName} 本地 API 已启动，模型目录已载入；启动未发送对话。");
+            ready = true; log?.Invoke($"{settings.ProviderName} 本地 API 已启动，模型目录已载入" + (slots.Length > 1 ? $"，号池 {slots.Length} 个账号（{(settings.BuddyRoundRobin ? "轮询" : "用满再换")}）" : "") + "；启动未发送对话。");
         }
         catch { await DisposeAsync(); throw; }
     }
 
-    public JsonElement Status(string resource) => GatewayHost.FormatSingleSlotStatus(resource, Volatile.Read(ref total), Volatile.Read(ref success), Volatile.Read(ref failed), Volatile.Read(ref state));
-    public Task<BuddyBalance> BalanceAsync(CancellationToken cancellation = default) => client.FetchBalanceAsync(cancellation);
+    public JsonElement Status(string resource)
+    {
+        int idle = 0, busy = 0, error = 0, invalid = 0;
+        lock (poolLock)
+            foreach (var slot in slots)
+                if (slot.Invalid || slot.Restricted) invalid++;
+                else if (slot.State == 1) busy++;
+                else if (slot.State == 2) error++;
+                else idle++;
+        return GatewayHost.FormatStatus(resource, Volatile.Read(ref total), Volatile.Read(ref success), Volatile.Read(ref failed), idle, busy, error, invalid);
+    }
+
+    // The first account's balance, as before the pool; the desktop queries other accounts itself.
+    public Task<BuddyBalance> BalanceAsync(CancellationToken cancellation = default) => slots[0].Client.FetchBalanceAsync(cancellation);
+
+    // Per-account state for the account list: available, cooling for some models, restricted or refused authorization.
+    public BuddyPoolSnapshot Snapshot()
+    {
+        var now = clock();
+        lock (poolLock)
+            return new(pausedUntil > now ? pausedUntil : null, slots.Select(slot => new BuddyAccountStatus(slot.Client.Account.Id,
+                slot.Restricted ? BuddyAccountState.Restricted : slot.Invalid ? BuddyAccountState.Invalid : slot.Cooldowns.Values.Any(until => until > now) ? BuddyAccountState.Cooling : BuddyAccountState.Available,
+                slot.Cooldowns.Where(pair => pair.Value > now).OrderBy(pair => pair.Value).Select(pair => new BuddyCooldown(pair.Key, pair.Value)).ToArray())).ToArray());
+    }
 
     private async Task HandleAsync(HttpContext context)
     {
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, lifetime.Token); cancellation.CancelAfter(queueTimeout);
         bool acquired = false, counted = false, queued = false;
+        Slot? current = null;
         try
         {
             if (!await GatewayHost.CheckLocalAccessAsync(context, settings.ApiKey, ready, "Buddy 服务尚未就绪。", "buddy_error", cancellation.Token)) return;
@@ -77,57 +117,174 @@ public sealed class BuddyGateway : ILocalGateway
             if (input.ValueKind != JsonValueKind.Object) throw new ArgumentException("请求应为 JSON 对象。");
             bool stream = BuddyProtocol.Streaming(input);
             var request = responses ? BuddyProtocol.Responses(input, models) : BuddyProtocol.Chat(input, models);
-            if (Volatile.Read(ref state) == 3) { await ErrorAsync(context, 503, "Buddy 授权已失效，请停止服务并重新登录。", cancellation.Token); return; }
             await gate.WaitAsync(cancellation.Token); acquired = true;
             Interlocked.Decrement(ref waiting); queued = false;
             // Queuing must not consume the upstream request's execution window.
             cancellation.Token.ThrowIfCancellationRequested();
             cancellation.CancelAfter(requestTimeout);
-            if (Volatile.Read(ref state) == 3) { await ErrorAsync(context, 503, "Buddy 授权已失效，请停止服务并重新登录。", cancellation.Token); return; }
-            if (!GatewayHost.TryConsumeHourlyQuota(requests, settings.HourlyQuota)) { await ErrorAsync(context, 429, "已达到本机每账号每小时请求上限。", cancellation.Token); return; }
-            Interlocked.Increment(ref total); counted = true; Volatile.Write(ref state, 1);
 
             string id = Guid.NewGuid().ToString("N"), completionId = "chatcmpl-" + id, model = request["model"]!.ToString();
             long created = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            var result = new BuddyResult(); bool started = false;
+            bool started = false;
             async Task StartStream()
             {
                 if (started) return; started = true; OpenAiSse.PrepareStreamHeaders(context);
                 if (!responses) await OpenAiSse.WriteChatChunkAsync(context, completionId, created, model, new { role = "assistant", content = "" }, null, cancellation.Token);
             }
-            await foreach (var frame in client.EventsAsync(request, cancellation.Token))
+            Slot? pinned = null; bool waitedBusy = false;
+            // Each pass either ends the request or sets an account aside (6004 cools it for this model), apart from
+            // one wait on 14003 with the same account, so the loop is bounded by the number of accounts.
+            while (true)
             {
-                var delta = result.Add(frame);
-                if (!stream || responses || delta.Text.Length == 0 && delta.Reasoning.Length == 0) continue;
-                await StartStream();
-                if (delta.Text.Length > 0) await OpenAiSse.WriteChatChunkAsync(context, completionId, created, model, new { content = delta.Text }, null, cancellation.Token);
-                if (delta.Reasoning.Length > 0) await OpenAiSse.WriteChatChunkAsync(context, completionId, created, model, new { reasoning_content = delta.Reasoning }, null, cancellation.Token);
+                var slot = Take(model, pinned);
+                if (!counted) { Interlocked.Increment(ref total); counted = true; }
+                current = slot; lock (poolLock) slot.State = 1;
+                var result = new BuddyResult();
+                try
+                {
+                    await foreach (var frame in slot.Client.EventsAsync(request, cancellation.Token))
+                    {
+                        var delta = result.Add(frame);
+                        if (!stream || responses || delta.Text.Length == 0 && delta.Reasoning.Length == 0) continue;
+                        await StartStream();
+                        if (delta.Text.Length > 0) await OpenAiSse.WriteChatChunkAsync(context, completionId, created, model, new { content = delta.Text }, null, cancellation.Token);
+                        if (delta.Reasoning.Length > 0) await OpenAiSse.WriteChatChunkAsync(context, completionId, created, model, new { reasoning_content = delta.Reasoning }, null, cancellation.Token);
+                    }
+                }
+                catch (BuddyUpstreamException refusal) when (!cancellation.IsCancellationRequested)
+                {
+                    lock (poolLock) slot.State = 0;
+                    var wait = refusal.RetryAfter ?? TimeSpan.FromSeconds(5);
+                    bool retry = React(slot, model, refusal) && !started
+                        && (refusal.Code != BuddyHttp.ModelBusy || !waitedBusy && wait <= busyWaitCap);
+                    if (!retry) throw;
+                    if (refusal.Code == BuddyHttp.ModelBusy)
+                    {
+                        waitedBusy = true; pinned = slot;
+                        log?.Invoke($"{settings.ProviderName}模型 {model} 繁忙（14003），{Math.Ceiling(wait.TotalSeconds)} 秒后用同一账号重试一次。");
+                        await Task.Delay(wait, cancellation.Token);
+                    }
+                    else pinned = null;
+                    continue;
+                }
+                var reply = result.Complete(request);
+                if (responses)
+                {
+                    var response = BuddyProtocol.Response(reply, id, model, created);
+                    response["parallel_tool_calls"] = request["parallel_tool_calls"]?.DeepClone() ?? JsonValue.Create(true);
+                    if (stream) { await StartStream(); await OpenAiSse.WriteSynthesizedResponsesStreamAsync(context, response, cancellation.Token); }
+                    else await context.Response.WriteAsJsonAsync(response, cancellation.Token);
+                }
+                else
+                {
+                    var calls = reply.Calls.Select(c => (c.Id, c.Name, c.Arguments)).ToArray();
+                    await OpenAiSse.WriteCompletedChatAsync(context, input, stream, StartStream, completionId, created, model, reply.Text, reply.Reasoning, calls, reply.FinishReason, reply.Usage, cancellation.Token);
+                }
+                break;
             }
-            var reply = result.Complete(request);
-            if (responses)
-            {
-                var response = BuddyProtocol.Response(reply, id, model, created);
-                response["parallel_tool_calls"] = request["parallel_tool_calls"]?.DeepClone() ?? JsonValue.Create(true);
-                if (stream) { await StartStream(); await OpenAiSse.WriteSynthesizedResponsesStreamAsync(context, response, cancellation.Token); }
-                else await context.Response.WriteAsJsonAsync(response, cancellation.Token);
-            }
-            else
-            {
-                var calls = reply.Calls.Select(c => (c.Id, c.Name, c.Arguments)).ToArray();
-                await OpenAiSse.WriteCompletedChatAsync(context, input, stream, StartStream, completionId, created, model, reply.Text, reply.Reasoning, calls, reply.FinishReason, reply.Usage, cancellation.Token);
-            }
-            Interlocked.Increment(ref success); Volatile.Write(ref state, 0);
+            Interlocked.Increment(ref success); lock (poolLock) current.State = 0;
         }
         catch (Exception ex)
         {
-            if (counted) { Interlocked.Increment(ref failed); Volatile.Write(ref state, ex is UpstreamException { Status: 401 } ? 3 : ex is OperationCanceledException ? 0 : 2); }
+            if (counted) Interlocked.Increment(ref failed);
+            if (current != null)
+                lock (poolLock)
+                {
+                    if (ex is UpstreamException { Status: 401 } and not BuddyUpstreamException) current.Invalid = true;
+                    current.State = ex is OperationCanceledException or BuddyUpstreamException or PoolRefusal ? 0 : 2;
+                }
             if (context.RequestAborted.IsCancellationRequested || lifetime.IsCancellationRequested) return;
+            var retryAt = ex switch { PoolRefusal pool => pool.RetryAt, BuddyUpstreamException upstream => upstream.ResetAt ?? (upstream.RetryAfter is { } after ? clock() + after : null), _ => null };
+            if (retryAt is { } at && !context.Response.HasStarted)
+                context.Response.Headers.RetryAfter = Math.Max(1, (long)Math.Ceiling((at - clock()).TotalSeconds)).ToString(System.Globalization.CultureInfo.InvariantCulture);
             int status = ex switch { UpstreamException upstream => upstream.Status, BadHttpRequestException bad => bad.StatusCode, JsonException or ArgumentException or InvalidOperationException or KeyNotFoundException or FormatException => 400, OperationCanceledException => 504, _ => 502 };
             string message = ex switch { UpstreamException or ArgumentException => ex.Message, OperationCanceledException => acquired ? "Buddy 上游请求超时。" : "Buddy 排队或读取请求超时。", JsonException or InvalidOperationException or KeyNotFoundException or FormatException => "请求字段或 JSON 格式无效。", BadHttpRequestException => $"请求体无效或超过 {BuddyProtocol.MaxRequestBytes / 1024 / 1024} MB。", _ => "Buddy 连接失败，请检查网络。" };
             if (counted) log?.Invoke(message);
             try { await ErrorAsync(context, status, message, context.RequestAborted); } catch (Exception failure) when (failure is IOException or OperationCanceledException) { }
         }
         finally { if (queued) Interlocked.Decrement(ref waiting); if (acquired) gate.Release(); }
+    }
+
+    // Chooses the account for one upstream attempt and takes its hourly allowance, or refuses the request.
+    private Slot Take(string model, Slot? pinned)
+    {
+        var now = clock(); string name = settings.ProviderName;
+        lock (poolLock)
+        {
+            if (slots.All(slot => slot.Invalid || slot.Restricted))
+                throw slots.Any(slot => slot.Restricted)
+                    ? new PoolRefusal(403, $"{name}启用的账号都已受限（上游代码 11140），需要向官方申诉；该账号已停用。", null)
+                    : new PoolRefusal(503, "Buddy 授权已失效，请停止服务并重新登录。", null);
+            if (pausedUntil > now)
+                throw new PoolRefusal(503, $"{name}有账号受限（上游代码 11140），号池暂停到 {FormatLocal(pausedUntil)}，期间不发送对话，以免连带其他账号。", pausedUntil);
+            var order = pinned != null ? [pinned] : Enumerable.Range(0, slots.Length).Select(i => slots[(cursor + i) % slots.Length]).ToArray();
+            DateTimeOffset? earliest = null; bool cooling = false, capped = false;
+            foreach (var slot in order)
+            {
+                if (slot.Invalid || slot.Restricted) continue;
+                if (slot.Cooldowns.TryGetValue(model, out var until))
+                {
+                    if (until > now) { cooling = true; earliest = earliest is { } e && e < until ? e : until; continue; }
+                    slot.Cooldowns.Remove(model);
+                }
+                if (!GatewayHost.TryConsumeHourlyQuota(slot.Requests, settings.HourlyQuota))
+                {
+                    capped = true; var free = slot.Requests.Peek().AddHours(1);
+                    earliest = earliest is { } e && e < free ? e : free; continue;
+                }
+                int index = Array.IndexOf(slots, slot);
+                // Sticky: stay on this account until it cools down. Round robin: the next request starts after it.
+                cursor = settings.BuddyRoundRobin ? (index + 1) % slots.Length : index;
+                return slot;
+            }
+            if (!cooling) throw new PoolRefusal(429, "已达到本机每账号每小时请求上限。", earliest);
+            string which = slots.Length > 1 ? "所有可用账号" : "当前账号";
+            throw new PoolRefusal(429, $"{name}{which}的模型 {model} 都在冷却{(capped ? "或已达本机每小时请求上限" : "")}（上游代码 6004），最早 {FormatLocal(earliest!.Value)} 恢复。", earliest);
+        }
+    }
+
+    // Bookkeeping for a refusal the pool acts on; true when the same request may be sent again.
+    private bool React(Slot slot, string model, BuddyUpstreamException refusal)
+    {
+        var now = clock(); var account = slot.Client.Account;
+        switch (refusal.Code)
+        {
+            case BuddyHttp.RateLimited:
+                var until = refusal.ResetAt ?? now + DefaultCooldown;
+                lock (poolLock) slot.Cooldowns[model] = until;
+                log?.Invoke($"账号「{account.Name}」的模型 {model} 达到上游频率或额度上限（6004），冷却到 {FormatLocal(until)}{(refusal.ResetAt == null ? "（上游未给重置时刻，按 1 小时）" : "")}。");
+                return true;
+            case BuddyHttp.ModelBusy:
+                return true;
+            case BuddyHttp.AccountRestricted when refusal.Restricted:
+                lock (poolLock) { slot.Restricted = true; pausedUntil = now + RestrictionPause; }
+                log?.Invoke($"账号「{account.Name}」被上游限制（11140），已停用并标记为需申诉；号池暂停到 {FormatLocal(now + RestrictionPause)}。");
+                try { restrict?.Invoke(account.Id); } catch (Exception) { log?.Invoke("受限账号的停用状态未能保存，请停止服务后手动停用该账号。"); }
+                return false;
+            default:
+                return false;
+        }
+    }
+
+    // Local wall clock for messages and the account list: HH:mm today, MM-dd HH:mm on another day.
+    public static string FormatLocal(DateTimeOffset at)
+    {
+        var local = at.ToLocalTime();
+        return local.Date == DateTimeOffset.Now.Date ? local.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture) : local.ToString("MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private sealed class Slot(BuddyClient client)
+    {
+        public BuddyClient Client { get; } = client;
+        public Queue<DateTimeOffset> Requests { get; } = new();
+        public Dictionary<string, DateTimeOffset> Cooldowns { get; } = new(StringComparer.Ordinal);
+        public bool Invalid, Restricted;
+        public int State; // 0 idle, 1 busy, 2 last request failed
+    }
+
+    private sealed class PoolRefusal(int status, string message, DateTimeOffset? retryAt) : UpstreamException(status, message)
+    {
+        public DateTimeOffset? RetryAt { get; } = retryAt;
     }
 
     private static Task ErrorAsync(HttpContext context, int status, string message, CancellationToken cancellation) =>
@@ -140,3 +297,8 @@ public sealed class BuddyGateway : ILocalGateway
         finally { app = null; http.Dispose(); }
     }
 }
+
+public enum BuddyAccountState { Available, Cooling, Restricted, Invalid }
+public sealed record BuddyCooldown(string Model, DateTimeOffset Until);
+public sealed record BuddyAccountStatus(string AccountId, BuddyAccountState State, IReadOnlyList<BuddyCooldown> Cooldowns);
+public sealed record BuddyPoolSnapshot(DateTimeOffset? PausedUntil, IReadOnlyList<BuddyAccountStatus> Accounts);

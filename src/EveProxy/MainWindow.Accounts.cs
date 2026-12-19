@@ -165,12 +165,14 @@ public partial class MainWindow
                 : null;
             var candidate = Clone();
             bool next = !candidate.Accounts[idx].Enabled;
-            if (next && settings.Provider is not (Providers.DeepSeek or Providers.Qingyan))
+            if (next && !AllowsSeveralEnabled(settings))
             {
                 foreach (var other in candidate.Accounts.Where(a => a.Provider == settings.Provider))
                     other.Enabled = false;
             }
             candidate.Accounts[idx].Enabled = next;
+            // Enabling a restricted account by hand means the user dealt with the restriction (for example an appeal).
+            if (next) candidate.Accounts[idx].BuddyRestricted = false;
             string displayName = candidate.Accounts[idx].Name;
             Save(candidate);
             if (editedId != null)
@@ -244,7 +246,7 @@ public partial class MainWindow
             string access = settings.Provider == Providers.DeepAi && deepAiKey.Length > 0 ? deepAiKey : old?.AccessToken ?? "";
             string login = settings.Provider == Providers.DeepAi ? (deepAiKey.Length > 0 && old?.AccessToken != deepAiKey ? "" : old?.Login ?? "") : AccountLogin.Text.Trim();
             bool enable = AccountEnabled.IsChecked == true;
-            if (enable && settings.Provider is not (Providers.DeepSeek or Providers.Qingyan))
+            if (enable && !AllowsSeveralEnabled(settings))
             {
                 for (int i = 0; i < candidate.Accounts.Count; i++)
                     if (i != editing && candidate.Accounts[i].Provider == settings.Provider)
@@ -270,6 +272,7 @@ public partial class MainWindow
                 value.BuddyEnterpriseId = old.BuddyEnterpriseId;
                 value.BuddyAccountType = old.BuddyAccountType;
                 value.BuddyRefreshExpiresAt = old.BuddyRefreshExpiresAt;
+                value.BuddyRestricted = !enable && old.BuddyRestricted;
             }
             if (value.Name.Length == 0) throw new ArgumentException("请填写账号名称。");
             if (settings.Provider == Providers.DeepSeek && old != null && old.Login != value.Login && (AccountPassword.Password.Length == 0 || AccountDevice.Password.Length == 0))
@@ -323,6 +326,10 @@ public partial class MainWindow
         catch (Exception ex) { Error(ex); }
     }
 
+    // DeepSeek and Qingyan always run several accounts; CodeBuddy / WorkBuddy only with the pool on.
+    private static bool AllowsSeveralEnabled(Settings value) =>
+        value.Provider is Providers.DeepSeek or Providers.Qingyan || Providers.IsBuddy(value.Provider) && value.BuddyPool;
+
     private bool CanStartBuddyOperation() => Providers.IsBuddy(settings.Provider) && CanMutateConfig;
     private bool CanStartDeepAiOperation() => settings.Provider == Providers.DeepAi && CanMutateConfig;
     private Func<HttpClient>? ProviderHttpFactory { get; set; }
@@ -359,7 +366,7 @@ public partial class MainWindow
             ? candidate.Accounts.FirstOrDefault(a => a.Provider == settings.Provider && a.Id == explicitId)
             : selected && editing >= 0 && editing < candidate.Accounts.Count && candidate.Accounts[editing].Provider == settings.Provider
                 ? candidate.Accounts[editing]
-                : candidate.Accounts.SingleOrDefault(a => a.Provider == settings.Provider && a.Enabled);
+                : candidate.Accounts.FirstOrDefault(a => a.Provider == settings.Provider && a.Enabled);
         if (account == null || account.RefreshToken.Length < 16)
             throw new ArgumentException(explicitId != null ? "该账号尚未完成浏览器授权，请先编辑账号并完成登录。" : "请先完成当前通道的浏览器授权，并启用一个账号。");
         return account;
@@ -371,7 +378,7 @@ public partial class MainWindow
         string name = AccountName.Text.Trim(), provider = settings.Provider;
         if (name.Length == 0) { Tell("请先填写账号名称。"); return; }
         int index = editing; bool enabled = AccountEnabled.IsChecked == true;
-        if (enabled && settings.Accounts.Where((_, i) => i != index).Any(a => a.Provider == provider && a.Enabled)) { Tell("请先停用当前平台的其他账号，再登录新的启用账号。"); return; }
+        if (enabled && !settings.BuddyPool && settings.Accounts.Where((_, i) => i != index).Any(a => a.Provider == provider && a.Enabled)) { Tell("号池未开启，请先停用当前平台的其他账号，或在“模型与通道参数”中打开号池，再登录新的启用账号。"); return; }
         using var cancellation = new CancellationTokenSource(TimeSpan.FromMinutes(5));
         buddyOperationCancellation = cancellation; UpdateState(); BuddyLoginStatus.Text = "正在打开官方登录页，请在浏览器完成授权；最长等待 5 分钟。";
         try
@@ -382,6 +389,7 @@ public partial class MainWindow
             var candidate = Clone(); var account = index >= 0 ? candidate.Accounts[index] : new Account { Provider = provider };
             if (account.Provider != provider) throw new InvalidOperationException("账号平台已变化，请重新登录。");
             account.Name = name; account.Enabled = enabled; tokens.Apply(account);
+            if (enabled) account.BuddyRestricted = false;
             if (index < 0) candidate.Accounts.Add(account);
             PrivateStorage.Save(candidate); settings = candidate; buddyModels.Remove(BuddyModelCacheKey());
             LoadSettings(); LoadAccounts(); AccountList.SelectedItem = account;
