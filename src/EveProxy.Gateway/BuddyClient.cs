@@ -258,10 +258,11 @@ public sealed class BuddyClient(HttpClient http, Account account, Action<string,
         }
         if (string.Equals(response.Content.Headers.ContentType?.MediaType, "application/json", StringComparison.OrdinalIgnoreCase))
         {
-            // Some refusals (6004, 14003, 11140, 11128) arrive as an HTTP 200 JSON envelope instead of a stream.
+            // Some refusals (6004, 14003, 11140, 11128) arrive as an HTTP 200 JSON envelope instead of a stream,
+            // with the code either at the top level or nested under "error".
             using var envelope = await BuddyHttp.ReadJsonAsync(response, cancellation);
-            int envelopeCode = BuddyHttp.Code(envelope.RootElement);
-            if (envelopeCode != 0) throw BuddyHttp.Failure(product, (int)response.StatusCode, envelopeCode, detail: BuddyErrorDetail.Parse(envelope.RootElement));
+            var detail = BuddyErrorDetail.Parse(envelope.RootElement);
+            if (detail.Code != 0) throw BuddyHttp.Failure(product, (int)response.StatusCode, detail.Code, detail: detail);
         }
         if (!string.Equals(response.Content.Headers.ContentType?.MediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase))
             throw new UpstreamException(502, product.Name + "未返回预期的对话事件流。");

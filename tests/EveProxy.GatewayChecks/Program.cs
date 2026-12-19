@@ -221,6 +221,21 @@ await using (leftGateway) using (leftClient)
     await leftGateway.DisposeAsync();
     try { using var ignored = await blocker; } catch (HttpRequestException) { }
 }
+// Second half of v1.0.3 kept-conversation leak (QingyanScheduler.tla): two identical requests
+// producing identical replies under distinct upstream conversation IDs collide on the same reuse
+// key; storing the newer conversation must delete the replaced older one instead of leaking it.
+var dupSettings = SettingsFor(); dupSettings.QingyanReuseConversation = true;
+var dupUpstream = new FakeUpstream { SequentialConversations = true };
+var (dupGateway, dupClient) = await Open(dupSettings, dupUpstream);
+await using (dupGateway) using (dupClient)
+{
+    using (var first = await Post(dupClient, requestBody)) Check(first.IsSuccessStatusCode && dupUpstream.Deletes == 0, "The first identical request must keep its conversation.");
+    using (var second = await Post(dupClient, requestBody)) Check(second.IsSuccessStatusCode, "The second identical request must succeed.");
+    await Until(() => dupUpstream.Deletes == 1);
+    Check(dupUpstream.Deletes == 1 && dupUpstream.DeletedIds.Contains("fixture-conversation-1"), "Overwriting a kept reuse key with a newer conversation must delete the replaced conversation.");
+}
+await Until(() => dupUpstream.Deletes == 2);
+Check(dupUpstream.Deletes == 2 && dupUpstream.DeletedIds.Contains("fixture-conversation-2"), "Stopping must delete the remaining kept conversation too.");
 // An overloaded web service holds requests for minutes; the gateway must give up early instead of
 // answering long after the chat moved on.
 QingyanClient.FirstFrameTimeout = TimeSpan.FromSeconds(1); QingyanClient.IdleTimeout = TimeSpan.FromSeconds(1);
@@ -238,6 +253,18 @@ try
             Check((int)response.StatusCode == 504 && body.Contains(expected) && watch.Elapsed < TimeSpan.FromSeconds(5), "Upstream with " + label + " must fail within the watchdog time.");
         }
     }
+    // v0.6.7: a kept continuation that times out (504) must NOT retry in a new conversation.
+    var contTimeoutSettings = SettingsFor(); contTimeoutSettings.QingyanReuseConversation = true;
+    var contTimeoutUpstream = new FakeUpstream();
+    var (contTimeoutGateway, contTimeoutClient) = await Open(contTimeoutSettings, contTimeoutUpstream);
+    await using (contTimeoutGateway) using (contTimeoutClient)
+    {
+        using (var first = await Post(contTimeoutClient, """{"model":"qingyan-default","messages":[{"role":"user","content":"记住鲸鱼"}]}""")) Check(first.IsSuccessStatusCode, "First turn must be kept.");
+        contTimeoutUpstream.Mode = "wait";
+        int chatsBefore = contTimeoutUpstream.Chats;
+        using var contResp = await Post(contTimeoutClient, """{"model":"qingyan-default","messages":[{"role":"user","content":"记住鲸鱼"},{"role":"assistant","content":"你好，世界🐳！"},{"role":"user","content":"继续"}]}""");
+        Check((int)contResp.StatusCode == 504 && contTimeoutUpstream.Chats == chatsBefore + 1, "A continuation that times out (504) must not fall back to a second upstream request with a new conversation.");
+    }
     QingyanClient.FirstFrameTimeout = TimeSpan.FromSeconds(10); QingyanGateway.QueueTimeout = TimeSpan.FromSeconds(1);
     var busy = new FakeUpstream { Mode = "wait" };
     var (busyGateway, busyClient) = await Open(SettingsFor(), busy);
@@ -253,12 +280,58 @@ try
     }
 }
 finally { QingyanClient.FirstFrameTimeout = TimeSpan.FromSeconds(45); QingyanClient.IdleTimeout = TimeSpan.FromSeconds(60); QingyanGateway.QueueTimeout = TimeSpan.FromSeconds(60); }
-var overloaded = new FakeUpstream { Mode = "gateway-timeout" };
-var (overloadedGateway, overloadedClient) = await Open(SettingsFor(), overloaded);
-await using (overloadedGateway) using (overloadedClient)
+foreach (var (mode, code) in new[] { ("bad-gateway", 502), ("service-unavailable", 503), ("gateway-timeout", 504) })
 {
-    using var response = await Post(overloadedClient, requestBody);
-    Check((int)response.StatusCode == 502 && (await response.Content.ReadAsStringAsync()).Contains("繁忙或超时（HTTP 504）"), "An upstream 504 must be reported as a busy web service.");
+    var overloaded = new FakeUpstream { Mode = mode };
+    var (overloadedGateway, overloadedClient) = await Open(SettingsFor(), overloaded);
+    await using (overloadedGateway) using (overloadedClient)
+    {
+        using var response = await Post(overloadedClient, requestBody);
+        Check((int)response.StatusCode == 502 && (await response.Content.ReadAsStringAsync()).Contains($"繁忙或超时（HTTP {code}）"), $"An upstream {code} must be reported as a busy web service.");
+    }
+}
+// v1.5.1 regression: Qingyan local gateway raises Kestrel body limit above 1 MB (to 32 MB).
+{
+    var largeUpstream = new FakeUpstream();
+    var (largeGateway, largeClient) = await Open(SettingsFor(), largeUpstream);
+    await using (largeGateway) using (largeClient)
+    {
+        string largeBody = JsonSerializer.Serialize(new { model = "qingyan-default", stream = false, messages = new[] { new { role = "user", content = new string('b', 1_200_000) } } });
+        using var largeResp = await Post(largeClient, largeBody);
+        Check(largeResp.StatusCode == HttpStatusCode.OK && (await largeResp.Content.ReadAsStringAsync()).Contains("你好，世界"), $"Qingyan local gateway must accept request bodies larger than 1 MB (got {(int)largeResp.StatusCode}).");
+    }
+}
+// Fix #2 regression: QingyanClient must never silently use an unsaved rotated refresh token after a transient save failure,
+// and must retry persistence with the original persisted token before touching upstream again.
+{
+    int refreshCalls = 0;
+    using var rotHttp = new HttpClient(new StubQingyanRefresh(req =>
+    {
+        refreshCalls++;
+        string bearer = req.Headers.Authorization?.Parameter ?? "";
+        if (bearer is not ("fixture-refresh-only-0123456789" or "fixture-rotated-refresh-0123456789"))
+            throw new Exception("Unexpected Qingyan refresh token: " + bearer);
+        return new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("""{"code":0,"result":{"access_token":"fixture-access-only","refresh_token":"fixture-rotated-refresh-0123456789"}}""", Encoding.UTF8, "application/json")
+        };
+    }));
+    var rotAccount = new Account { Provider = Providers.Qingyan, Name = "轮换落盘测试", RefreshToken = "fixture-refresh-only-0123456789" };
+    int saveCalls = 0; string savedOld = "", savedNext = "";
+    var rotClient = new QingyanClient(rotHttp, rotAccount, (oldTok, nextTok) =>
+    {
+        saveCalls++;
+        if (saveCalls <= 2) throw new IOException("simulated transient DPAPI write failure");
+        savedOld = oldTok; savedNext = nextTok;
+    });
+    int firstStatus = 0, secondStatus = 0;
+    try { await rotClient.CheckAsync(CancellationToken.None); } catch (UpstreamException ex) { firstStatus = ex.Status; }
+    try { await rotClient.CheckAsync(CancellationToken.None); } catch (UpstreamException ex) { secondStatus = ex.Status; }
+    int refreshesAfterFailedRetry = refreshCalls;
+    await rotClient.CheckAsync(CancellationToken.None);
+    Check(firstStatus == 503 && secondStatus == 503 && saveCalls == 3 && refreshesAfterFailedRetry == 1
+        && savedOld == "fixture-refresh-only-0123456789" && savedNext == "fixture-rotated-refresh-0123456789",
+        $"QingyanClient must keep retrying unsaved rotation with the original persisted token before touching upstream (first={firstStatus}, second={secondStatus}, saves={saveCalls}, refreshesAfter2={refreshesAfterFailedRetry}, old={savedOld}).");
 }
 await ToolBridgeChecks.RunAsync(Check);
 Console.WriteLine($"PASS: {checks} Qingyan gateway and mock upstream checks (no real accounts)");
@@ -266,6 +339,8 @@ Console.WriteLine($"PASS: {checks} Qingyan gateway and mock upstream checks (no 
 sealed class FakeUpstream : HttpMessageHandler
 {
     public int Refreshes, Chats, Deletes, Active, MaxActive;
+    public bool SequentialConversations;
+    public List<string> DeletedIds { get; } = [];
     public string Mode = "normal", LastPrompt = "", LastConversation = "";
     public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellation)
@@ -285,6 +360,7 @@ sealed class FakeUpstream : HttpMessageHandler
         {
             if (!body.RootElement.TryGetProperty("assistant_id", out _) || !body.RootElement.TryGetProperty("conversation_id", out _)) throw new Exception("Cleanup requires both IDs.");
             if (Mode == "slow-delete") await Task.Delay(3000, cancellation);
+            lock (DeletedIds) DeletedIds.Add(body.RootElement.GetProperty("conversation_id").GetString() ?? "");
             Interlocked.Increment(ref Deletes); return Json("{\"code\":0}");
         }
         Interlocked.Increment(ref Chats); Entered.TrySetResult();
@@ -299,13 +375,16 @@ sealed class FakeUpstream : HttpMessageHandler
             Interlocked.Decrement(ref Active);
         }
         if (Mode == "rate") return new(HttpStatusCode.TooManyRequests) { Content = new StringContent("upstream detail must stay private") };
+        if (Mode == "bad-gateway") return new(HttpStatusCode.BadGateway) { Content = new StringContent("<html>502</html>") };
+        if (Mode == "service-unavailable") return new(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("<html>503</html>") };
         if (Mode == "gateway-timeout") return new(HttpStatusCode.GatewayTimeout) { Content = new StringContent("<html>504</html>") };
         if (Mode == "stall") return new(HttpStatusCode.OK) { Content = new StreamContent(new StallingStream(Encoding.UTF8.GetBytes("data: " + JsonSerializer.Serialize(new { conversation_id = "fixture-conversation", status = "processing", parts = new[] { new { content = new[] { new { type = "text", text = "开头" } } } } }) + "\n\n"))) { Headers = { ContentType = new MediaTypeHeaderValue("text/event-stream") } } };
         if (Mode == "auth") return new(HttpStatusCode.Unauthorized) { Content = new StringContent("fixture-access-only") };
         var content = body.RootElement.GetProperty("messages")[0].GetProperty("content");
         if (content.ValueKind != JsonValueKind.Array) throw new Exception("Web content must use content blocks.");
         LastPrompt = content[0].GetProperty("text").GetString()!;
-        string Frame(string text, string state) => "data: " + JsonSerializer.Serialize(new { conversation_id = "fixture-conversation", status = state, parts = new object[] { new { content = new[] { new { type = "text", text = LastPrompt } } }, new { content = new[] { new { type = "text", text } } }, new { content = new[] { new { type = "text", text } } }, new { content = new[] { new { type = "think", think = "模拟思考" } } } } }, new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }) + "\r\n\r\n";
+        string convId = SequentialConversations ? $"fixture-conversation-{Chats}" : "fixture-conversation";
+        string Frame(string text, string state) => "data: " + JsonSerializer.Serialize(new { conversation_id = convId, status = state, parts = new object[] { new { content = new[] { new { type = "text", text = LastPrompt } } }, new { content = new[] { new { type = "text", text } } }, new { content = new[] { new { type = "text", text } } }, new { content = new[] { new { type = "think", think = "模拟思考" } } } } }, new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }) + "\r\n\r\n";
         string sse = Mode == "bad-json" ? "data: {bad\n\n" : Frame("你好", "processing") + (Mode == "truncated" ? "" : Frame("你", "processing") + Frame("你好，世界🐳！", "finish"));
         // Emit literal UTF-8 and split even within multi-byte scalars.
         return new(HttpStatusCode.OK) { Content = new StreamContent(new FragmentedStream(Encoding.UTF8.GetBytes(sse))) { Headers = { ContentType = new MediaTypeHeaderValue("text/event-stream") } } };
@@ -330,4 +409,9 @@ sealed class FragmentedStream(byte[] bytes) : MemoryStream(bytes)
 {
     public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) => base.ReadAsync(buffer[..Math.Min(buffer.Length, 1)], cancellationToken);
     public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => base.ReadAsync(buffer, offset, Math.Min(count, 1), cancellationToken);
+}
+
+sealed class StubQingyanRefresh(Func<HttpRequestMessage, HttpResponseMessage> handler) : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) => Task.FromResult(handler(request));
 }

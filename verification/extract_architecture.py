@@ -483,6 +483,174 @@ def zip_rules() -> dict:
     }
 
 
+# --------------------------------------------------------------------------- domain & gateway invariants
+
+def _string_set(text: str, field: str) -> list[str]:
+    m = re.search(rf"\b{field}\s*=\s*new\([^)]*\)\s*\{{([^}}]*)\}}", text)
+    if not m:
+        return []
+    return [csharp_string(s) for s in re.findall(r'"((?:[^"\\]|\\.)*)"', m.group(1))]
+
+
+def channel_facts() -> dict:
+    window = read("src/EveProxy/MainWindow.xaml.cs")
+    settings = read("src/EveProxy.Core/Settings.cs")
+    switch_body = squash(member_body(window, r"\bvoid Provider_SelectionChanged\(", "Provider_SelectionChanged"))
+    assigns = re.findall(r"\bcandidate\.(\w+)\s*=", switch_body)
+    renders = squash(member_body(settings, r"\bstring Render\(", "EngineConfig.Render"))
+    consts = dict(re.findall(r'\b(\w+)\s*=\s*"([^"]+)"', settings))
+    order_match = re.search(r"\bDefaultOrder\s*\{\s*get;\s*\}\s*=\s*Array\.AsReadOnly\(new\[\]\s*\{([^}]*)\}\)", settings)
+    default_order = [consts.get(tok.strip(), tok.strip()) for tok in order_match.group(1).split(",") if tok.strip()] if order_match else []
+    return {
+        "switchOnlySetsProvider": (
+            "var candidate = Clone();" in switch_body
+            and "Save(candidate);" in switch_body
+            and assigns == ["Provider"]
+            and "candidate.Accounts" not in switch_body
+        ),
+        "switchClearsStartFailure": (
+            "poolStatus = null;" in switch_body
+            and "startFailure = null;" in switch_body
+            and "CancelStartRetry();" in switch_body
+        ),
+        "engineRendersOnlyDeepSeek": (
+            "foreach (var a in settings.Accounts.Where(a => a.Enabled && a.Provider == Providers.DeepSeek))" in renders
+            and renders.count("settings.Accounts") == 1
+        ),
+        "defaultOrder": default_order,
+    }
+
+
+def gateway_security_facts() -> dict:
+    infra = read("src/EveProxy.Gateway/GatewayInfrastructure.cs")
+    oauth = read("src/EveProxy.Gateway/LoopbackOAuth.cs")
+    create_client = squash(member_body(infra, r"\bHttpClient CreateClient\(", "GatewayHttp.CreateClient"))
+    build_server = squash(member_body(infra, r"\bWebApplication BuildLoopbackServer\(", "GatewayHost.BuildLoopbackServer"))
+    bearer = squash(member_body(infra, r"\bbool IsAuthorizedBearer\(", "GatewayHost.IsAuthorizedBearer"))
+    callback = squash(member_body(oauth, r"\bTask<TResult> RunCallbackServerAsync<TResult>\(", "LoopbackOAuth.RunCallbackServerAsync"))
+    return {
+        "httpDisablesAutoRedirect": "AllowAutoRedirect = false" in create_client,
+        "httpDisablesCookies": "UseCookies = false" in create_client,
+        "kestrelClearsLogging": "builder.Logging.ClearProviders();" in build_server,
+        "kestrelHidesServerHeader": "options.AddServerHeader = false;" in build_server,
+        "bearerUsesFixedTimeEquals": "CryptographicOperations.FixedTimeEquals(supplied, expected)" in bearer,
+        "oauthUsesLoopbackServer": "GatewayHost.BuildLoopbackServer(port," in callback,
+        "oauthZeroBodyLimit": "maxRequestBodySize: 0" in callback,
+        "oauthNoStoreHeader": 'context.Response.Headers.CacheControl = "no-store";' in callback,
+        "oauthFrameAncestorsNone": "frame-ancestors 'none'" in callback,
+        "oauthChecksGetMethod": 'context.Request.Method != "GET"' in callback,
+        "oauthChecksExactPath": "context.Request.Path != callbackPath" in callback,
+        "oauthChecksStateFixedTime": "!CryptographicOperations.FixedTimeEquals(supplied, expectedBytes)" in callback,
+    }
+
+
+def isolation_facts() -> dict:
+    settings = read("src/EveProxy.Core/Settings.cs")
+    redact = squash(member_body(settings, r"\bstring Redact\(", "LogRedactor.Redact"))
+    secrets_stmt = re.search(r"var secrets = (.*?);", redact)
+    expr = secrets_stmt.group(1) if secrets_stmt else ""
+    fields = []
+    for arr in re.findall(r"new\[\]\s*\{([^}]*)\}", expr):
+        for item in arr.split(","):
+            tok = item.strip()
+            if tok.startswith("a.") or tok.startswith("settings."):
+                fields.append(tok.split(".", 1)[1])
+            elif tok:
+                fields.append(tok)
+    hides_unknown = all(tok in redact for tok in ("bearer", "access_token", "refresh_token", "authorization", "jwt_secret"))
+    return {
+        "codeBuddyLoginHosts": _string_set(settings, "CodeBuddyLoginHosts"),
+        "workBuddyLoginHosts": _string_set(settings, "WorkBuddyLoginHosts"),
+        "workBuddyExtraDomains": _string_set(settings, "WorkBuddyAdditionalCredentialDomains"),
+        "redactedFields": fields,
+        "redactorSortsLongestFirst": ".OrderByDescending(s => s.Length)" in redact,
+        "redactorHidesUnknownAuthLines": hides_unknown,
+    }
+
+
+def update_lookup_facts() -> dict:
+    lookup = read("src/EveProxy.Core/UpdateLookup.cs")
+    origin = squash(member_body(lookup, r"\bUri Origin\(", "UpdateLookup.Origin"))
+    size = squash(member_body(lookup, r"\bTask<long\?> SizeAsync\(", "UpdateLookup.SizeAsync"))
+    return {
+        "defaultOriginIsHttpsGitHub": 'public static readonly Uri GitHub = new("https://github.com/");' in lookup,
+        "overrideRequiresLoopbackNoUserInfo": (
+            'uri.Scheme is not ("http" or "https")' in origin
+            and "!uri.IsLoopback" in origin
+            and "uri.UserInfo.Length > 0" in origin
+        ),
+        "redirectRejectsUserInfo": "uri.UserInfo.Length > 0" in size,
+        "redirectNonLoopbackRequiresHttpsNoLoopback": (
+            'loopbackOrigin ? uri.Scheme is not ("http" or "https") || !uri.IsLoopback : uri.Scheme != "https" || uri.IsLoopback' in size
+        ),
+    }
+
+
+def buddy_pool_facts() -> dict:
+    settings = read("src/EveProxy.Core/Settings.cs")
+    product = read("src/EveProxy.Gateway/BuddyProduct.cs")
+    buddy_gw = read("src/EveProxy.Gateway/BuddyGateway.cs")
+    grok_gw = read("src/EveProxy.Gateway/GrokGateway.cs")
+    qy_gw = read("src/EveProxy.Gateway/QingyanGateway.cs")
+    window = read("src/EveProxy/MainWindow.xaml.cs")
+    validate = squash(member_body(settings, r"\bvoid Validate\(", "Settings.Validate"))
+    pool_opt = squash(member_body(window, r"\bvoid BuddyPoolOption_Changed\(", "BuddyPoolOption_Changed"))
+    return {
+        "poolOffEnforcesSingleAcrossBothBuddy": (
+            "if (!BuddyPool) foreach (string buddy in new[] { Providers.CodeBuddy, Providers.WorkBuddy })" in validate
+            and "Accounts.Count(a => a.Enabled && a.Provider == buddy) > 1" in validate
+        ),
+        "poolRejectsDuplicateBuddyUserId": (
+            "enabled.Where(a => a.BuddyUserId.Length > 0).GroupBy(a => a.BuddyUserId, StringComparer.Ordinal).Any(g => g.Count() > 1)" in validate
+        ),
+        "noLegacyVersionHeader": "X-DeepSeekDesktop-Version" not in product,
+        "gatewayRedactsLogAndErrors": (
+            'LogRedactor.Redact(line, this.settings, "")' in buddy_gw
+            and 'UpstreamException => LogRedactor.Redact(ex.Message, settings, "")' in buddy_gw
+        ),
+        "poolOffTurnsOffRoundRobinAndDisablesExtras": (
+            "candidate.BuddyRoundRobin = candidate.BuddyPool && BuddyRoundRobinBox.IsChecked == true;" in pool_opt
+            and "foreach (string provider in new[] { Providers.CodeBuddy, Providers.WorkBuddy })" in pool_opt
+            and "extra.Enabled = false;" in pool_opt
+        ),
+        "grokAndQingyanUseMaxRequestBytes": (
+            "GatewayHost.BuildLoopbackServer(settings.Port, HandleAsync, GatewayImages.MaxRequestBytes)" in grok_gw
+            and "GatewayHost.BuildLoopbackServer(settings.Port, HandleAsync, GatewayImages.MaxRequestBytes)" in qy_gw
+        ),
+    }
+
+
+def fix_guards() -> dict:
+    grok = read("src/EveProxy.Gateway/GrokGateway.cs")
+    qy = read("src/EveProxy.Gateway/QingyanClient.cs")
+    buddy_client = read("src/EveProxy.Gateway/BuddyClient.cs")
+    buddy_gw = read("src/EveProxy.Gateway/BuddyGateway.cs")
+    grok_handle = squash(member_body(grok, r"\bTask HandleAsync\(HttpContext context\)", "GrokGateway.HandleAsync"))
+    grok_start = squash(member_body(grok, r"\bTask StartAsync\(", "GrokGateway.StartAsync"))
+    qy_check = squash(member_body(qy, r"\bTask CheckAsync\(", "QingyanClient.CheckAsync"))
+    buddy_events = squash(member_body(buddy_client, r"\bIAsyncEnumerable<JsonObject> EventsAsync\(", "BuddyClient.EventsAsync"))
+    buddy_handle = squash(member_body(buddy_gw, r"\bTask HandleAsync\(HttpContext context\)", "BuddyGateway.HandleAsync"))
+    buddy_take = squash(member_body(buddy_gw, r"\bSlot Take\(", "BuddyGateway.Take"))
+    wait_idx = grok_handle.find("gate.WaitAsync(")
+    post_gate = grok_handle[wait_idx:] if wait_idx >= 0 else ""
+    unsaved_idx = qy_check.find("if (unsaved is var (pendingOld, pendingNext)) SaveRotated(pendingOld, pendingNext);")
+    access_idx = qy_check.find("if (access.Length > 0")
+    return {
+        "grokRechecksInvalidAfterGate": wait_idx >= 0 and "if (Volatile.Read(ref state) == 3)" in post_gate,
+        "grokStartDisposesOnFailure": "catch { await DisposeAsync(); throw; }" in grok_start,
+        "qingyanRetriesUnsavedRotation": unsaved_idx >= 0 and access_idx >= 0 and unsaved_idx < access_idx,
+        "buddyEnvelopeUsesErrorDetail": (
+            "var detail = BuddyErrorDetail.Parse(envelope.RootElement);" in buddy_events
+            and "if (detail.Code != 0) throw BuddyHttp.Failure(" in buddy_events
+        ),
+        "buddyPoolTracksTriedSlots": (
+            "HashSet<Slot>? tried = null;" in buddy_handle
+            and "(tried ??= []).Add(slot);" in buddy_handle
+            and "tried.Contains(slot)" in buddy_take
+        ),
+    }
+
+
 # --------------------------------------------------------------------------- Lean output
 
 def lean_string(value: str) -> str:
@@ -510,9 +678,10 @@ def generate() -> str:
         "import EveProxy.Security.Model",
         "import EveProxy.Update.Guards",
         "import EveProxy.Update.Zip",
+        "import EveProxy.Domain.Invariants",
         "",
         "namespace EveProxy.Extracted",
-        "open EveProxy.Architecture EveProxy.Security EveProxy.Update",
+        "open EveProxy.Architecture EveProxy.Security EveProxy.Update EveProxy.Domain",
         "",
         "def architecture : Architecture := [",
     ]
@@ -575,8 +744,38 @@ def generate() -> str:
               f"  rejectsDotNames := {lean_bool(z['rejectsDotNames'])}",
               f"  rejectsTrailingDot := {lean_bool(z['rejectsTrailingDot'])}",
               f"  rejectsTrailingSpace := {lean_bool(z['rejectsTrailingSpace'])}",
-              f"  normalizesBackslash := {lean_bool(z['normalizesBackslash'])}",
-              "", "end EveProxy.Extracted", ""]
+              f"  normalizesBackslash := {lean_bool(z['normalizesBackslash'])}"]
+    ch = channel_facts()
+    lines += ["", "def channelFacts : ChannelFacts where",
+              f"  switchOnlySetsProvider := {lean_bool(ch['switchOnlySetsProvider'])}",
+              f"  switchClearsStartFailure := {lean_bool(ch['switchClearsStartFailure'])}",
+              f"  engineRendersOnlyDeepSeek := {lean_bool(ch['engineRendersOnlyDeepSeek'])}",
+              f"  defaultOrder := {lean_list(ch['defaultOrder'])}"]
+    gs = gateway_security_facts()
+    lines += ["", "def gatewaySecurity : GatewaySecurityFacts where"]
+    for key, value in gs.items():
+        lines.append(f"  {key} := {lean_bool(value)}")
+    iso = isolation_facts()
+    lines += ["", "def isolationFacts : IsolationFacts where",
+              f"  codeBuddyLoginHosts := {lean_list(iso['codeBuddyLoginHosts'])}",
+              f"  workBuddyLoginHosts := {lean_list(iso['workBuddyLoginHosts'])}",
+              f"  workBuddyExtraDomains := {lean_list(iso['workBuddyExtraDomains'])}",
+              f"  redactedFields := {lean_list(iso['redactedFields'])}",
+              f"  redactorSortsLongestFirst := {lean_bool(iso['redactorSortsLongestFirst'])}",
+              f"  redactorHidesUnknownAuthLines := {lean_bool(iso['redactorHidesUnknownAuthLines'])}"]
+    ul = update_lookup_facts()
+    lines += ["", "def updateLookup : UpdateLookupFacts where"]
+    for key, value in ul.items():
+        lines.append(f"  {key} := {lean_bool(value)}")
+    bp = buddy_pool_facts()
+    lines += ["", "def buddyPool : BuddyPoolFacts where"]
+    for key, value in bp.items():
+        lines.append(f"  {key} := {lean_bool(value)}")
+    fg = fix_guards()
+    lines += ["", "def fixGuards : FixGuards where"]
+    for key, value in fg.items():
+        lines.append(f"  {key} := {lean_bool(value)}")
+    lines += ["", "end EveProxy.Extracted", ""]
     return "\n".join(lines)
 
 

@@ -982,6 +982,36 @@ internal static class Program
         }
         using (var isolatedRotationScope = new TempDataScope())
         {
+            // v1.5.2 regression: turning BuddyPool off disables extra enabled accounts across BOTH Buddy platforms and clears BuddyRoundRobin;
+            // MarkBuddyRestricted disables & marks the account, and manually re-enabling clears BuddyRestricted.
+            var wb1 = new Account { Provider = Providers.WorkBuddy, Name = "WB 1", RefreshToken = "fixture-wb-pool-token-0001", BuddyUserId = "wb-u1", BuddyDomain = "www.workbuddy.ai", Enabled = true };
+            var wb2 = new Account { Provider = Providers.WorkBuddy, Name = "WB 2", RefreshToken = "fixture-wb-pool-token-0002", BuddyUserId = "wb-u2", BuddyDomain = "www.workbuddy.ai", Enabled = true };
+            var cb1 = new Account { Provider = Providers.CodeBuddy, Name = "CB 1", RefreshToken = "fixture-cb-pool-token-0001", BuddyUserId = "cb-u1", BuddyDomain = "copilot.tencent.com", Enabled = true };
+            var cb2 = new Account { Provider = Providers.CodeBuddy, Name = "CB 2", RefreshToken = "fixture-cb-pool-token-0002", BuddyUserId = "cb-u2", BuddyDomain = "copilot.tencent.com", Enabled = true };
+            var poolSettings = new Settings { Provider = Providers.WorkBuddy, BuddyPool = true, BuddyRoundRobin = true, Accounts = [wb1, wb2, cb1, cb2] };
+            typeof(MainWindow).GetField("settings", flags)!.SetValue(window, poolSettings);
+            typeof(MainWindow).GetField("initialized", flags)!.SetValue(window, true);
+            foreach (var method in new[] { "LoadSettings", "LoadAccounts", "ResetAccount", "UpdateState" }) typeof(MainWindow).GetMethod(method, flags)!.Invoke(window, null);
+            var poolBox = (CheckBox)window.FindName("BuddyPoolBox");
+            var rrBox = (CheckBox)window.FindName("BuddyRoundRobinBox");
+            poolBox.IsChecked = false;
+            typeof(MainWindow).GetMethod("BuddyPoolOption_Changed", flags)!.Invoke(window, new object[] { poolBox, new RoutedEventArgs() });
+            var afterPoolOff = (Settings)typeof(MainWindow).GetField("settings", flags)!.GetValue(window)!;
+            Check(!afterPoolOff.BuddyPool && !afterPoolOff.BuddyRoundRobin
+                && afterPoolOff.Accounts.Single(a => a.Id == wb1.Id).Enabled && !afterPoolOff.Accounts.Single(a => a.Id == wb2.Id).Enabled
+                && afterPoolOff.Accounts.Single(a => a.Id == cb1.Id).Enabled && !afterPoolOff.Accounts.Single(a => a.Id == cb2.Id).Enabled,
+                "Turning BuddyPool off must also turn off BuddyRoundRobin and disable extra enabled accounts across both CodeBuddy and WorkBuddy.");
+            typeof(MainWindow).GetMethod("MarkBuddyRestricted", flags)!.Invoke(window, new object[] { wb1.Id });
+            var afterRestrict = (Settings)typeof(MainWindow).GetField("settings", flags)!.GetValue(window)!;
+            var restrictedAcc = afterRestrict.Accounts.Single(a => a.Id == wb1.Id);
+            Check(!restrictedAcc.Enabled && restrictedAcc.BuddyRestricted, "MarkBuddyRestricted must disable the account and persist BuddyRestricted.");
+            var rowToggle = new CheckBox { Tag = restrictedAcc, IsChecked = true };
+            typeof(MainWindow).GetMethod("RowToggleAccount_Click", flags)!.Invoke(window, new object[] { rowToggle, new RoutedEventArgs() });
+            var afterReenable = (Settings)typeof(MainWindow).GetField("settings", flags)!.GetValue(window)!;
+            var reenabledAcc = afterReenable.Accounts.Single(a => a.Id == wb1.Id);
+            Check(reenabledAcc.Enabled && !reenabledAcc.BuddyRestricted, "Manually re-enabling a restricted Buddy account must clear BuddyRestricted.");
+            typeof(MainWindow).GetField("initialized", flags)!.SetValue(window, false);
+
             var staleA = new Account { Provider = Providers.Grok, Name = "Grok A", AccessToken = "fixture-grok-access-a", RefreshToken = "fixture-grok-refresh-a", Enabled = true };
             var staleB = new Account { Provider = Providers.Grok, Name = "Grok B", AccessToken = "fixture-grok-access-b", RefreshToken = "fixture-grok-refresh-b", Enabled = false };
             var rotSettings = new Settings { Provider = Providers.Grok, Accounts = [staleA, staleB] };
@@ -1115,6 +1145,47 @@ internal static class Program
         var direct = new System.Diagnostics.ProcessStartInfo("gh.exe"); direct.Environment["HTTPS_PROXY"] = "http://fixture-inherited:2";
         applyProxy.Invoke(null, new object[] { direct, "" });
         Check(direct.Environment["HTTPS_PROXY"] == "http://fixture-inherited:2", "An empty proxy setting must leave the inherited environment untouched.");
+        // v1.0.3: PageHost must expose the active page as a UIA Pane with reachable children, and sidebar navigation
+        // must switch pages via IsChecked (SelectionItemPattern) without requiring a mouse Click.
+        {
+            var pagePeer = System.Windows.Automation.Peers.UIElementAutomationPeer.CreatePeerForElement(pages);
+            Check(pagePeer != null && pagePeer.GetAutomationControlType() == System.Windows.Automation.Peers.AutomationControlType.Pane && pagePeer.GetChildren().Count > 0,
+                "PageHost must expose the active page content to UI Automation as a Pane with children.");
+            var navLogs = (RadioButton)window.FindName("NavLogs");
+            var navWorkspace = (RadioButton)window.FindName("NavWorkspace");
+            navLogs.IsChecked = true;
+            Check(pages.SelectedIndex == 2, "Selecting a sidebar navigation item via IsChecked must switch the active page without Click.");
+            navWorkspace.IsChecked = true;
+            Check(pages.SelectedIndex == 0, "Selecting workspace via IsChecked must return to page 0.");
+        }
+        // v1.3.1: when both direct GitHub lookup and gh fallback fail, UpdateChecker.CheckAsync must name both reasons.
+        {
+            var closedProbe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            closedProbe.Start();
+            int closedPort = ((System.Net.IPEndPoint)closedProbe.LocalEndpoint).Port;
+            closedProbe.Stop();
+            string? oldOrigin = Environment.GetEnvironmentVariable(UpdateLookup.OriginVariable);
+            string? oldPath = Environment.GetEnvironmentVariable("PATH");
+            string emptyBin = Path.Combine(Path.GetTempPath(), "eveproxy-empty-bin-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(emptyBin);
+            try
+            {
+                Environment.SetEnvironmentVariable(UpdateLookup.OriginVariable, $"http://127.0.0.1:{closedPort}/");
+                Environment.SetEnvironmentVariable("PATH", emptyBin);
+                string combinedError = "";
+                try { _ = UpdateChecker.CheckAsync().GetAwaiter().GetResult(); }
+                catch (InvalidOperationException ex) { combinedError = ex.Message; }
+                Check(combinedError.Contains("直接访问 GitHub 失败（无法连接 GitHub）", StringComparison.Ordinal)
+                    && combinedError.Contains("GitHub CLI 备用方式也失败（本机未安装 GitHub CLI）", StringComparison.Ordinal),
+                    "When both direct update lookup and gh fallback fail, CheckAsync must report both concrete reasons: " + combinedError);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(UpdateLookup.OriginVariable, oldOrigin);
+                Environment.SetEnvironmentVariable("PATH", oldPath);
+                if (Directory.Exists(emptyBin)) Directory.Delete(emptyBin, true);
+            }
+        }
         window.Closing += (_, e) => { if (e.Cancel) closeAttempts++; };
         window.Close();
         window.Close();
@@ -1200,12 +1271,60 @@ internal static class Program
                 Check(typeof(MainWindow).GetField("startRetry", flags)!.GetValue(window) == null && ((TextBlock)window.FindName("ServiceStatus")).Text == "已停止" && stopButton.Visibility == Visibility.Collapsed && SavedDesired() == false,
                     "Cancelling a pending retry must stop for good: nothing starts later and the stop is remembered.");
             }
+            // v1.1.0: switching channels must clear a previous channel's automatic-start failure and preserve all accounts.
+            {
+                var multiAccount = new Settings
+                {
+                    Provider = Providers.DeepAi,
+                    Accounts =
+                    [
+                        new Account { Provider = Providers.DeepSeek, Name = "DS Keep", Login = "ds@example.test", Password = "p", DeviceId = "d" },
+                        new Account { Provider = Providers.Grok, Name = "Grok Keep", RefreshToken = "fixture-keep-grok-refresh-0123456789" }
+                    ]
+                };
+                typeof(MainWindow).GetField("settings", flags)!.SetValue(window, multiAccount);
+                foreach (var m in new[] { "LoadSettings", "LoadAccounts", "ResetAccount" }) typeof(MainWindow).GetMethod(m, flags)!.Invoke(window, null);
+                typeof(MainWindow).GetField("startFailure", flags)!.SetValue(window, "fixture previous channel failure");
+                typeof(MainWindow).GetMethod("UpdateState", flags)!.Invoke(window, null);
+                Check(ServiceStateOf() == ServiceVisual.Error && ((TextBlock)window.FindName("ServiceStatus")).Text == "自动启动失败",
+                    "A failed automatic start must show as Error before switching channels.");
+                typeof(MainWindow).GetField("initialized", flags)!.SetValue(window, true);
+                try { providerList.SelectedIndex = 0; }
+                finally { typeof(MainWindow).GetField("initialized", flags)!.SetValue(window, false); }
+                var afterSwitch = (Settings)typeof(MainWindow).GetField("settings", flags)!.GetValue(window)!;
+                Check(typeof(MainWindow).GetField("startFailure", flags)!.GetValue(window) == null
+                    && ServiceStateOf() == ServiceVisual.Stopped && ((TextBlock)window.FindName("ServiceStatus")).Text == "已停止"
+                    && afterSwitch.Accounts.Count == 2 && afterSwitch.Accounts.Any(a => a.Provider == Providers.Grok && a.RefreshToken == "fixture-keep-grok-refresh-0123456789"),
+                    "Switching channels must clear the previous channel's startFailure, return to Stopped, and keep all accounts.");
+            }
             // An unexpired fixture Grok token starts the local gateway without contacting upstream.
             int freePort; { var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0); probe.Start(); freePort = ((System.Net.IPEndPoint)probe.LocalEndpoint).Port; probe.Stop(); }
             typeof(MainWindow).GetField("settings", flags)!.SetValue(window, new Settings { Provider = Providers.Grok, Port = freePort, Accounts = [new Account { Provider = Providers.Grok, Name = "Grok fixture", AccessToken = "fixture-access-only", RefreshToken = "fixture-refresh-only", TokenExpiresAt = DateTimeOffset.UtcNow.AddDays(1).ToUnixTimeSeconds() }] });
             Pump(Run("StartServiceAsync", true, 0));
             Check(SavedDesired() == true && !((Button)window.FindName("StartButton")).IsEnabled, "A successful manual start must be remembered even though settings are locked while running.");
             Check(ServiceStateOf() == ServiceVisual.Running && VisualStateName() == "ServiceRunning", "A ready service must switch the window to its running state.");
+            // v1.1.0: running the WPF test harness (where EntryAssembly != EveProxy) must never trigger App.OnStartup to spawn a second MainWindow or claim the single-instance mutex.
+            var mainWindows = app.Windows.OfType<MainWindow>().ToArray();
+            Check(mainWindows.Length == 1 && ReferenceEquals(mainWindows[0], window) && typeof(App).GetField("instance", flags)!.GetValue(app) == null,
+                "Running UiChecks must never let App.OnStartup spawn an extra MainWindow or claim the app mutex.");
+            // v0.1.1 & v1.2.2: TestButton and ServiceStatus must distinguish unconfirmed status (null), invalid accounts (disabled), and exit-blocked accounts (enabled).
+            {
+                var poolField = typeof(MainWindow).GetField("poolStatus", flags)!;
+                var prevPool = poolField.GetValue(window);
+                var testButton = (Button)window.FindName("TestButton");
+                var statusText = (TextBlock)window.FindName("ServiceStatus");
+                poolField.SetValue(window, null);
+                typeof(MainWindow).GetMethod("UpdateState", flags)!.Invoke(window, null);
+                Check(statusText.Text == "账号状态待确认" && !testButton.IsEnabled, "When status has not been confirmed yet, TestButton must be disabled and status must read 待确认.");
+                poolField.SetValue(window, new PoolStatus(0, 0, 0, 1, 0));
+                typeof(MainWindow).GetMethod("UpdateState", flags)!.Invoke(window, null);
+                Check(statusText.Text == "无可用账号" && !testButton.IsEnabled, "When all accounts are invalid, TestButton must be disabled.");
+                poolField.SetValue(window, new PoolStatus(0, 0, 0, 0, Blocked: 1));
+                typeof(MainWindow).GetMethod("UpdateState", flags)!.Invoke(window, null);
+                Check(statusText.Text == "出口网络被拒" && testButton.IsEnabled, "When only exit network is refused (not_available), TestButton must stay enabled for retesting.");
+                poolField.SetValue(window, prevPool);
+                typeof(MainWindow).GetMethod("UpdateState", flags)!.Invoke(window, null);
+            }
             var orb = (Button)window.FindName("CoreOrb");
             {
                 // The core card while running: lit, with its breathing and ring loops wanted; a click only explains the long press.

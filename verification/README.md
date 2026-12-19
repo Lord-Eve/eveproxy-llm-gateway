@@ -35,6 +35,7 @@ python verification/extract_architecture.py --check  # CI 用：确认已提交�
 | 本地 API 信任边界 | `Security/Model.lean` | 所有监听（Kestrel、端口探测、引擎 TOML）都绑定回环；四个 C# 网关在读取请求或写回响应前都先调用 `CheckLocalAccessAsync`；在“本地 Key → 跨源 → 就绪”的检查顺序下，被放行的请求必然携带正确的本地 Key、不来自网页、且服务已就绪，缺少 Key 的调用方无论服务是否就绪都只得到同一个 401；管理 JWT 只发往 `/admin/`，本地 Key 只发往 `/v1/`；引擎 CORS 为空、网页登录被禁用、管理密钥 256 位、本地 Key 192 位 |
 | 更新路径 | `Update/Paths.lean`、`Update/Guards.lean` | `UpdatePackage.Within` 的字符串前缀判断（追加分隔符、忽略大小写）恰好等价于“按路径分段严格位于其内”，并给出不追加分隔符时把 `C:\app2` 误判为位于 `C:\app` 之内的反例；从代码实际执行的判断出发证明：`PrepareAsync` 守卫通过后，更新的任何写入、替换、删除以及运行目录清理都不会触及 `settings.dpapi`；`ValidateInstall` 通过后安装目录与更新会话互不重叠 |
 | 更新包解压 | `Update/Zip.lean` | 完整包与三个组件包的每个条目、更新清单列出的每个路径都经过同一个逐段校验（提取脚本确认这些调用都存在）；通过校验的 ZIP 条目都解压到暂存目录内且名称不变（`..`、盘符、尾随点与空格、分隔符替换均无法逃逸），并给出未校验条目逃逸的反例；Microsoft 文档列出的全部设备名（含 `COM¹²³`、`LPT¹²³`，任意大小写与扩展名）都会被拒绝 |
+| 通道、OAuth、隔离、脱敏与号池隐含不变式 | `Domain/Invariants.lean`、`Conformance.lean` | 切换通道只改 `Provider` 且不丢账号并清除前通道 `startFailure`/重试；`EngineConfig.Render` 只写入 DeepSeek 账号；6 通道排序移动保持长度与成员守恒；网关 HTTP 客户端禁用重定向与 Cookie、清除日志并隐藏 `Server` 头、常量时间校验 Bearer 与 OAuth `state`、OAuth 回调零请求体与 `no-store`/`frame-ancestors 'none'`；CodeBuddy 国内域与 WorkBuddy 国际域严格不交；`LogRedactor` 覆盖全部 10 类敏感字段并按长度降序替换；`UpdateLookup` 资产下载跳转防 SSRF 与 HTTPS 降级；Buddy 号池关闭时双平台单账号与关闭轮询、同 `BuddyUserId` 拒启、无遗留 `X-DeepSeekDesktop-Version` 头、Grok/清言 32 MB 请求体上限及 4 项并发/轮换/信封/有界重试守卫存在 |
 
 ## TLA+：业务逻辑
 
@@ -45,6 +46,9 @@ python verification/extract_architecture.py --check  # CI 用：确认已提交�
 | `QingyanScheduler.tla` | `QingyanGateway.HandleAsync` | 同一账号不重叠；排队数不超过上限；任意时间窗口内不超过本机每小时上限；排队超时的请求不会被发送（不回复过时消息）；续接的网页会话只发往所属账号；被保留用于续接的网页会话不会变成无人负责删除的孤儿 |
 | `ServiceLifecycle.tla` | `MainWindow.Service.cs`、`Initialize`、`QuitAsync`、`EngineHost`、`ServiceLaunch` | 引擎启动/停止互斥；点击停止后始终记住“停止”，与之重叠的启动、`--start-service`、更新恢复与重新启动都不会覆盖；退出不算停止，且程序退出时引擎已停止；自动启动失败不弹窗；只有失败的自动启动才安排重试且次数有上限，停止或退出后不会再有重试拉起服务；每次启动、停止、退出与等待中的重试都会结束 |
 | `UpdateInstall.tla` | 更新器 `Program.cs`、`UpdatePackage.InstallAsync`、`UpdateService.ConfirmRestart` | 只替换需要下载的组件中的文件，未变化的组件不受影响；安装运行时组件时，旧运行时中新运行时没有的文件在替换阶段一并删除并纳入备份与回滚；旧程序可能仍在运行时不触碰任何文件；确认完成前被覆盖或删除的原文件始终在备份中；只在一致的安装上启动程序（新版恰好由新文件组成、没有残留的旧补丁，回滚后重启的旧版全部为原文件且运行时完整）；`complete` 意味着新版本已确认运行；更新器必然结束，结果为全部新版、全部原版，或回滚失败时原文件仍在备份中 |
+| `GatewaySlot.tla` | `GrokGateway.HandleAsync`、`BuddyGateway`、`DeepAiGateway` | 槽位一旦因 401/403 进入认证失效（`state == 3`），任何此前已在 `gate.WaitAsync` 排队的并发请求拿锁后也不再触达上游、不再扣减本地每小时额度，也不得将 `state` 覆盖回空闲或普通错误 |
+| `TokenRotation.tla` | `QingyanClient.CheckAsync`、`GrokClient`、`BuddyClient` | 刷新令牌轮换但本机加密保存失败时，先暂存待落盘凭据并返回 503；后续请求在再次调用上游前必须优先重试保存原旧值到新值的映射，永不静默使用未落盘的轮换令牌 |
+| `BuddyPool.tla` | `BuddyGateway.HandleAsync`、`Take`、`React` | 号池因 `11140` 暂停期间绝不派发请求；受限或授权失效账号永不再被调用；冷却中的 `(账号, 模型)` 在重置时刻前不被该模型调用；SSE 流开始后不重发半截流；`14003` 重试固定原账号且不重复扣减配额；单次请求在任意时钟推进下至多尝试 `|Accounts| + 1` 次 |
 
 首行带 `EXPECT:` 的配置必须违反指定性质，用来证明这些性质能发现问题而不是空洞成立：
 
@@ -53,6 +57,9 @@ python verification/extract_architecture.py --check  # CI 用：确认已提交�
 - `ServiceLifecycleNoRetryGuard.cfg`：停止服务时不取消等待中的重试、重试触发时也不核对 `stops` 时，停止之后重试仍会拉起服务，“停止或退出后不再重试”被违反。
 - `UpdateInstallLatePrune.cfg`：若等新版确认启动后才删除旧运行时的多余文件，新版启动时旧补丁仍在，补丁号更高时应用程序主机会优先加载它，确认的就不是新运行时，“只在一致的安装上启动”被违反。
 - `UpdateInstallUserLaunch.cfg`：已知限制，见下文。
+- `GatewaySlotGrok.cfg`：修复前的 `GrokGateway` 仅在 `gate.WaitAsync` 前检查 `state == 3`，并发排队请求穿透认证锁死，违背 `NoUpstreamAfterInvalid`。
+- `TokenRotationQingyan.cfg`：修复前的 `QingyanClient` 先改内存且无 `unsaved` 重试，瞬时保存失败后静默使用未落盘令牌，违背 `NoUseOfUnsavedToken`。
+- `BuddyPoolNoPauseGuard.cfg`、`BuddyPoolStaleReset.cfg`：分别去掉 `pausedUntil > now` 守卫与单次请求 `tried` 集合后，按预期违背 `NoCallWhilePaused` 和 `BoundedPerRequestAttempts`。
 
 ## 本次验证发现并已修复的问题
 
@@ -60,6 +67,10 @@ python verification/extract_architecture.py --check  # CI 用：确认已提交�
 2. **更新包设备名校验不完整**（Lean）：校验正则只拒绝 `COM1–9`、`LPT1–9`，未覆盖 Windows 同样保留的 `COM¹²³`、`LPT¹²³`。现已补齐，`UpdateChecks` 新增用例。
 3. **读屏软件读不到主内容区**（E2E）：WPF 的 `TabControl` 只经由标签栏中生成的标签项向 UI 自动化暴露页面内容，而主窗口的无边框模板没有标签栏，CI 打印的 UI 自动化树中整个页面区域是一个空的 `Tab` 元素，账号、接入与测试、日志、设置四个页面的全部控件对读屏软件都不存在。现改用 `PageHost`（样式、模板与切页逻辑不变的 `TabControl` 子类）以普通窗格向 UI 自动化直接呈现当前页面；端到端检查首先断言页面内容可达。同一棵树还显示 WPF-UI 的最小化、最大化、关闭按钮没有名称，现于窗口加载后补齐。
 4. **读屏软件无法通过 UI 自动化切换页面和清言开关**（E2E）：WPF 的自动化“选择/切换”只改变选中状态而不触发 `Click`，侧栏导航与两个清言开关只响应 `Click`。现同时响应 `Checked`/`Unchecked`，并为仅含图标或布局内容的按钮、输入框补充无障碍名称。
+5. **`GrokGateway` 拿锁后漏检 `state == 3` 与启动失败端口泄漏**（TLA+）：修复前仅在 `gate.WaitAsync` 前检查一次 `state == 3`，并发排队请求在首请求返回 401/403 后仍穿透访问上游并覆盖 `state`，且 `StartAsync` 失败未调用 `DisposeAsync()`。现于拿锁后二次核验 `state == 3` 并在 `StartAsync` 失败时清理端口；`GrokChecks` 与 `GatewaySlot.tla` 覆盖回归。
+6. **`QingyanClient` 刷新令牌轮换瞬时保存失败后静默使用未落盘令牌**（TLA+）：修复前先改 `account.RefreshToken` 且无 `unsaved` 重试，落盘失败后下次请求直接跳过保存继续使用未落盘令牌或因旧值失配永久失败。现记录 `unsaved`（保留磁盘原值）并在每次 `CheckAsync` 入口优先重试落盘；`GatewayChecks` 与 `TokenRotation.tla` 覆盖回归。
+7. **`BuddyClient` HTTP 200 JSON 信封漏解析嵌套 `error.code`**（代码审查）：修复前先用 `BuddyHttp.Code` 只读顶层 `code`，嵌套 `{"error":{"code":"6004"/"11140"}}` 会退化为 502 而不触发冷却或停号。现直接通过 `BuddyErrorDetail.Parse` 读取信封错误码；`BuddyPoolChecks` 覆盖回归。
+8. **`BuddyGateway` 单次请求 `6004` 循环在时钟推进下回选已试账号**（TLA+）：修复前仅依赖冷却时刻，B 请求期间若时钟越过 A 的 `resetAt` 且 B 也报 `6004`，同一次请求会回选 A。现于 `HandleAsync`/`Take` 维护单次请求的 `tried` 集合，确保每次请求严格受 `|Accounts| + 1` 次约束；`BuddyPoolChecks` 与 `BuddyPool.tla` 覆盖回归。
 
 ## 边界
 

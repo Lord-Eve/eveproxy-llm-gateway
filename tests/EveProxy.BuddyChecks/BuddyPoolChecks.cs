@@ -268,6 +268,82 @@ internal static class BuddyPoolChecks
             using (var response = await Send(api)) Check(response.IsSuccessStatusCode && mock.Calls("a") == 2, "With one request left this hour, the 14003 retry must still be sent.");
             using (var next = await Send(api)) Check((int)next.StatusCode == 429 && mock.Calls("a") == 2, "The retried request must count once against the hourly limit.");
         }
+
+        // v1.5.2 regression: mid-stream 11140 / 6004 after streaming started must still record restriction/cooldown without retrying a half-sent stream.
+        {
+            var now = DateTimeOffset.UtcNow; var restricted = new ConcurrentBag<string>();
+            var settings = Fixture(pool: true, enabledB: true); var mock = new PoolBuddy();
+            string partial11140 = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"开头\"},\"finish_reason\":null}]}\n\n"
+                + "data: " + JsonSerializer.Serialize(new { code = 11140, msg = "request illegal" }) + "\n\n";
+            mock.Script("a", () => new(HttpStatusCode.OK) { Content = new StringContent(partial11140, Encoding.UTF8, "text/event-stream") });
+            await using var gateway = new BuddyGateway(settings, handler: mock, restrict: restricted.Add, clock: () => now); await gateway.StartAsync(); using var api = Api(settings);
+            var streamReq = new JsonObject { ["model"] = Model, ["stream"] = true, ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = "流式受限检查" }) };
+            using (var response = await api.PostAsync("chat/completions", new StringContent(streamReq.ToJsonString(), Encoding.UTF8, "application/json")))
+            {
+                _ = await response.Content.ReadAsStringAsync();
+                var snap = gateway.Snapshot();
+                Check(mock.Calls("a") == 1 && mock.Calls("b") == 0 && restricted.SingleOrDefault() == settings.Accounts[0].Id
+                    && snap.Accounts[0].State == BuddyAccountState.Restricted && snap.PausedUntil == now + TimeSpan.FromMinutes(30),
+                    "Mid-stream 11140 after streaming began must still restrict the account and pause the pool without retrying on account B.");
+            }
+        }
+        {
+            var now = DateTimeOffset.UtcNow;
+            var settings = Fixture(pool: true, enabledB: true); var mock = new PoolBuddy();
+            string reset = ResetText(TimeSpan.FromMinutes(30), out var resetAt);
+            string partial6004 = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"开头\"},\"finish_reason\":null}]}\n\n"
+                + "data: " + JsonSerializer.Serialize(new { code = 6004, msg = $"将在 {reset} 重置" }) + "\n\n";
+            mock.Script("a", () => new(HttpStatusCode.OK) { Content = new StringContent(partial6004, Encoding.UTF8, "text/event-stream") });
+            await using var gateway = new BuddyGateway(settings, handler: mock, clock: () => now); await gateway.StartAsync(); using var api = Api(settings);
+            var streamReq = new JsonObject { ["model"] = Model, ["stream"] = true, ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = "流式冷却检查" }) };
+            using (var response = await api.PostAsync("chat/completions", new StringContent(streamReq.ToJsonString(), Encoding.UTF8, "application/json")))
+            {
+                _ = await response.Content.ReadAsStringAsync();
+                var snap = gateway.Snapshot();
+                Check(mock.Calls("a") == 1 && mock.Calls("b") == 0 && snap.Accounts[0].State == BuddyAccountState.Cooling
+                    && Math.Abs((snap.Accounts[0].Cooldowns.Single().Until - resetAt).TotalSeconds) < 1,
+                    "Mid-stream 6004 after streaming began must still cool account A without retrying a half-sent stream on account B.");
+            }
+        }
+        // Fix #3 regression: HTTP 200 JSON envelopes with nested {"error":{"code":...}} must trigger 6004/11140 handling too.
+        {
+            var settings = Fixture(pool: true, enabledB: true); var mock = new PoolBuddy();
+            string reset = ResetText(TimeSpan.FromMinutes(25), out var resetAt);
+            mock.Script("a", Json(new { error = new { code = "6004", message = $"将在 {reset} 重置" } }, HttpStatusCode.OK));
+            await using var gateway = new BuddyGateway(settings, handler: mock); await gateway.StartAsync(); using var api = Api(settings);
+            using var response = await Send(api);
+            var snap = gateway.Snapshot();
+            Check(response.IsSuccessStatusCode && mock.Calls("a") == 1 && mock.Calls("b") == 1
+                && snap.Accounts[0].State == BuddyAccountState.Cooling && Math.Abs((snap.Accounts[0].Cooldowns.Single().Until - resetAt).TotalSeconds) < 1,
+                "An HTTP 200 JSON envelope with a nested error.code 6004 must cool account A and retry on account B.");
+        }
+        {
+            var now = DateTimeOffset.UtcNow; var restricted = new ConcurrentBag<string>();
+            var settings = Fixture(pool: true, enabledB: true); var mock = new PoolBuddy();
+            mock.Script("a", Json(new { error = new { code = 11140, message = "request illegal" } }, HttpStatusCode.OK));
+            await using var gateway = new BuddyGateway(settings, handler: mock, restrict: restricted.Add, clock: () => now); await gateway.StartAsync(); using var api = Api(settings);
+            using var response = await Send(api);
+            var snap = gateway.Snapshot();
+            Check((int)response.StatusCode == 403 && mock.Calls("b") == 0 && restricted.SingleOrDefault() == settings.Accounts[0].Id
+                && snap.Accounts[0].State == BuddyAccountState.Restricted && snap.PausedUntil == now + TimeSpan.FromMinutes(30),
+                "An HTTP 200 JSON envelope with a nested error.code 11140 must restrict account A and pause the pool.");
+        }
+        // Fix #4 regression: a single request must never ping-pong back to account A even if wall clock passes A's resetAt while B is running.
+        {
+            var now = DateTimeOffset.UtcNow;
+            var settings = Fixture(pool: true, enabledB: true); var mock = new PoolBuddy();
+            string shortReset = ResetText(TimeSpan.FromSeconds(10), out _);
+            string longReset = ResetText(TimeSpan.FromMinutes(30), out _);
+            mock.Script("a", RateLimit($"将在 {shortReset} 重置"));
+            mock.Script("b", () => { now += TimeSpan.FromMinutes(1); return RateLimit($"将在 {longReset} 重置")(); });
+            await using var gateway = new BuddyGateway(settings, handler: mock, clock: () => now); await gateway.StartAsync(); using var api = Api(settings);
+            using (var first = await Send(api))
+                Check((int)first.StatusCode == 429 && mock.Calls("a") == 1 && mock.Calls("b") == 1,
+                    $"A single request must try each account at most once for 6004 even if A's resetAt expires while B runs (a={mock.Calls("a")}, b={mock.Calls("b")}).");
+            using (var next = await Send(api))
+                Check(next.IsSuccessStatusCode && mock.Calls("a") == 2 && mock.Calls("b") == 1,
+                    "After the first request finishes, the next client request must be able to use account A whose cooldown expired.");
+        }
         return checks;
     }
 

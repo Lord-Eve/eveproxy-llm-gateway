@@ -180,6 +180,35 @@ try
     File.WriteAllText(userDraft, "keep-user-draft");
     UpdatePackage.CleanStaleTemporaries(install);
     Check(!File.Exists(staleTemp) && File.Exists(userDraft), "CleanStaleTemporaries must remove leftover .update-<32hex> files without touching unrelated user files.");
+    // v1.0.1: CleanStaleTemporaries must refuse to walk a Git workspace.
+    string gitWork = Path.Combine(root, "git-workspace");
+    Directory.CreateDirectory(Path.Combine(gitWork, ".git"));
+    string gitTemp = Path.Combine(gitWork, "EveProxy.exe.update-abcdef0123456789abcdef0123456789");
+    File.WriteAllText(gitTemp, "do-not-delete-in-git");
+    UpdatePackage.CleanStaleTemporaries(gitWork);
+    Check(File.Exists(gitTemp), "CleanStaleTemporaries must never delete files inside a Git workspace.");
+    // v1.0.1: rollback must retry a transient file lock on the target being restored instead of failing with AggregateException.
+    {
+        string rbStage = Path.Combine(session, "rb-lock-stage"); Directory.CreateDirectory(rbStage);
+        File.WriteAllText(Path.Combine(rbStage, UpdatePackage.Executable), "bad-new-exe");
+        string beforeExe = File.ReadAllText(Path.Combine(install, UpdatePackage.Executable));
+        string rbException = "";
+        bool rbAggregate = false;
+        try
+        {
+            await UpdatePackage.InstallAsync(rbStage, install, Path.Combine(session, "backup-rb-lock"), () =>
+            {
+                // Hold a brief read lock on the replaced executable right as rollback begins.
+                var rbLock = new FileStream(Path.Combine(install, UpdatePackage.Executable), FileMode.Open, FileAccess.Read, FileShare.Read);
+                _ = Task.Run(async () => { await Task.Delay(250); rbLock.Dispose(); });
+                throw new IOException("fixture: restart failed while exe briefly locked");
+            }, TimeSpan.FromSeconds(2));
+        }
+        catch (AggregateException) { rbAggregate = true; }
+        catch (IOException ex) { rbException = ex.Message; }
+        Check(!rbAggregate && rbException.Contains("restart failed") && File.ReadAllText(Path.Combine(install, UpdatePackage.Executable)) == beforeExe,
+            "Rollback must retry transient file locks and restore the original file cleanly without throwing AggregateException.");
+    }
     Directory.CreateDirectory(Path.Combine(install, ".git"));
     Reject(() => UpdatePackage.ValidateInstall(install, session), "Self-update must refuse a Git workspace."); Directory.Delete(Path.Combine(install, ".git"));
     Reject(() => UpdatePackage.ValidateInstall(install, Path.Combine(install, "cache")), "The update cache must stay outside the installation.");

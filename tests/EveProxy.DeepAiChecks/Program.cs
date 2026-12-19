@@ -700,6 +700,7 @@ Check(fp1.Length == 64 && fp1 == fp2 && fp1.All(c => c is >= '0' and <= '9' or >
             {"models":[
               {"id":"glm-5.3-flash","name":"GLM 5.3 Flash","reasoning":true,"input":["text","image"],"theosPerRequest":"0"},
               {"id":"glm-5.3","name":"GLM 5.3","reasoning":true,"input":["text"],"theosPerRequest":"3"},
+              {"id":"glm-unstated","name":"GLM Unstated","reasoning":true,"theosPerRequest":"0"},
               {"id":"gpt-6.2-astra","name":"Astra","input":["text","image"],"theosPerRequest":"40","api":"openai-responses"}
             ]}
             """);
@@ -739,8 +740,12 @@ Check(fp1.Length == 64 && fp1 == fp2 && fp1.All(c => c is >= '0' and <= '9' or >
     {
         using var doc = JsonDocument.Parse(await modelsResp.Content.ReadAsStringAsync());
         var data = doc.RootElement.GetProperty("data");
-        Check(data[0].GetProperty("supports_images").GetBoolean() && !data[1].GetProperty("supports_images").GetBoolean(), "/v1/models must expose supports_images from the catalog.");
+        Check(data[0].GetProperty("supports_images").GetBoolean() && !data[1].GetProperty("supports_images").GetBoolean() && data[2].GetProperty("supports_images").ValueKind == JsonValueKind.Null, "/v1/models must expose supports_images as true/false/null from the catalog.");
     }
+
+    // v1.2.1: a model with unstated input (supports_images: null) must NOT be treated as text-only.
+    var (unstatedStatus, unstatedBody) = await Post("/v1/chat/completions", ChatImage("glm-unstated", pngUrl));
+    Check(unstatedStatus == HttpStatusCode.OK && unstatedBody.Contains("看到了"), "A model whose catalog omits input must allow image input rather than rejecting it as text-only.");
 
     // Chat: a data-URL image in a user message reaches the upstream as an image_url part, '+' unescaped and detail dropped.
     var (status, body) = await Post("/v1/chat/completions", ChatImage("glm-5.3-flash", pngUrl));
@@ -802,6 +807,55 @@ Check(fp1.Length == 64 && fp1 == fp2 && fp1.All(c => c is >= '0' and <= '9' or >
     native["input"]![0]!["content"]![1]!["file_id"] = "file_1";
     (status, body) = await Post("/v1/responses", native);
     Check(status == HttpStatusCode.BadRequest && upstreamCalls.Count == before, "file_id image references must be refused locally on native Responses.");
+}
+
+// 9. v1.2.1: DeepAiGateway takes a queue slot BEFORE reading the request body, so a full queue (8 waiting)
+// turns away a 9th request with 429 immediately even when its body is still arriving.
+{
+    int qPort = FreePort();
+    var qSettings = new Settings { Provider = Providers.DeepAi, Port = qPort, HourlyQuota = 50, Accounts = [new Account { Provider = Providers.DeepAi, Name = "Queue", AccessToken = "fixture-deepai-key-0123456789" }] };
+    var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    int upstreamChatCalls = 0;
+    var qHandler = new StubHandler(async (req, ct) =>
+    {
+        if (req.RequestUri!.AbsolutePath == "/deepai_code/models")
+            return JsonResponse(HttpStatusCode.OK, """{"models":[{"id":"glm-5.3-flash","name":"GLM"}]}""");
+        Interlocked.Increment(ref upstreamChatCalls);
+        entered.TrySetResult();
+        await release.Task.WaitAsync(ct);
+        return SseResponse(
+            """{"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":null}]}""",
+            """{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}""",
+            "[DONE]");
+    });
+    await using var qGateway = new DeepAiGateway(qSettings, handler: qHandler, product: new DeepAiProduct("https://deepai-fixture.invalid"), machineFingerprint: fp1, requestTimeout: TimeSpan.FromSeconds(30), queueTimeout: TimeSpan.FromSeconds(30));
+    await qGateway.StartAsync();
+    using var qApi = new HttpClient(new HttpClientHandler { UseProxy = false }) { BaseAddress = new Uri($"http://127.0.0.1:{qPort}"), Timeout = TimeSpan.FromSeconds(15) };
+    qApi.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", qSettings.ApiKey);
+    Task<HttpResponseMessage> SendChat() => qApi.PostAsync("/v1/chat/completions", new StringContent("""{"model":"glm-5.3-flash","messages":[{"role":"user","content":"q"}]}""", Encoding.UTF8, "application/json"));
+    var active = SendChat();
+    await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    var queued = Enumerable.Range(0, 8).Select(_ => SendChat()).ToArray();
+    await Task.Delay(TimeSpan.FromSeconds(1.2));
+    using var probe = new TcpClient();
+    await probe.ConnectAsync(IPAddress.Loopback, qPort);
+    var netStream = probe.GetStream();
+    await netStream.WriteAsync(Encoding.ASCII.GetBytes($"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:{qPort}\r\nAuthorization: Bearer {qSettings.ApiKey}\r\nContent-Type: application/json\r\nContent-Length: 1048576\r\n\r\n{{\"model\":\"glm-5.3-flash\",\"messages\":["));
+    string head = "";
+    try
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var buf = new byte[64];
+        head = Encoding.ASCII.GetString(buf, 0, await netStream.ReadAsync(buf, deadline.Token));
+    }
+    catch (OperationCanceledException) { }
+    Check(head.StartsWith("HTTP/1.1 429", StringComparison.Ordinal), "A full DeepAI queue must refuse an overflow request with 429 before reading its body.");
+    release.TrySetResult();
+    using var activeDone = await active;
+    var queuedDone = await Task.WhenAll(queued);
+    Check(activeDone.IsSuccessStatusCode && queuedDone.All(r => r.IsSuccessStatusCode) && upstreamChatCalls == 9, "All 9 admitted DeepAI requests must complete once unblocked.");
+    foreach (var r in queuedDone) r.Dispose();
 }
 
 Console.WriteLine($"PASS: {checks} DeepAI Code OAuth, protocol, and gateway checks (mock HTTP only; no real account or credits)");

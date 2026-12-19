@@ -31,9 +31,13 @@ public sealed class GrokGateway : ILocalGateway
     {
         if (app != null) throw new InvalidOperationException("Grok 服务已启动。");
         app = GatewayHost.BuildLoopbackServer(settings.Port, HandleAsync, GatewayImages.MaxRequestBytes);
-        await app.StartAsync(cancellation);
-        await client.EnsureAccessAsync(cancellation);
-        ready = true; log?.Invoke("Grok 本地 API 已启动，授权已载入；真实模型权限与订阅额度请单独测试。");
+        try
+        {
+            await app.StartAsync(cancellation);
+            await client.EnsureAccessAsync(cancellation);
+            ready = true; log?.Invoke("Grok 本地 API 已启动，授权已载入；真实模型权限与订阅额度请单独测试。");
+        }
+        catch { await DisposeAsync(); throw; }
     }
     public JsonElement Status(string resource) => GatewayHost.FormatSingleSlotStatus(resource, Volatile.Read(ref total), Volatile.Read(ref success), Volatile.Read(ref failed), Volatile.Read(ref state));
     private async Task HandleAsync(HttpContext context)
@@ -51,6 +55,8 @@ public sealed class GrokGateway : ILocalGateway
             if (Volatile.Read(ref state) == 3) { await ErrorAsync(context, 503, "Grok 授权或订阅资格已被拒绝，请停止服务并重新登录或选择有权限的模型。", cancellation.Token); return; }
             if (Interlocked.Increment(ref waiting) > 8) { Interlocked.Decrement(ref waiting); await ErrorAsync(context, 429, "Grok 请求队列已满。", cancellation.Token); return; }
             try { await gate.WaitAsync(cancellation.Token); acquired = true; } finally { Interlocked.Decrement(ref waiting); }
+            // Re-check after acquiring the gate: a concurrent request may have invalidated the slot while we waited.
+            if (Volatile.Read(ref state) == 3) { await ErrorAsync(context, 503, "Grok 授权或订阅资格已被拒绝，请停止服务并重新登录或选择有权限的模型。", cancellation.Token); return; }
             // Conversion and replay cache access are serialized with upstream requests.
             var request = native ? GrokProtocol.Native(input) : GrokProtocol.Chat(input, client.Replay);
             if (!GatewayHost.TryConsumeHourlyQuota(requests, settings.HourlyQuota)) { await ErrorAsync(context, 429, "已达到本机每账号每小时请求上限。", cancellation.Token); return; }

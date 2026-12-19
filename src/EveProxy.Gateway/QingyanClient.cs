@@ -43,6 +43,7 @@ public sealed class QingyanClient(HttpClient http, Account account, Action<strin
     private const string Origin = "https://chatglm.cn", Assistant = "65940acff94777010aa6b796";
     private string access = "";
     private DateTimeOffset expires;
+    private (string Old, string Next)? unsaved;
 
     public static (string Timestamp, string Sign) Sign(long milliseconds, string nonce)
     {
@@ -79,6 +80,7 @@ public sealed class QingyanClient(HttpClient http, Account account, Action<strin
 
     public async Task CheckAsync(CancellationToken cancellation)
     {
+        if (unsaved is var (pendingOld, pendingNext)) SaveRotated(pendingOld, pendingNext);
         if (access.Length > 0 && expires > DateTimeOffset.UtcNow.AddMinutes(5)) return;
         using var request = Request("/chatglm/user-api/user/refresh", account.RefreshToken, new { });
         using var response = await http.SendAsync(request, cancellation);
@@ -92,15 +94,21 @@ public sealed class QingyanClient(HttpClient http, Account account, Action<strin
         if (!string.IsNullOrEmpty(next) && next != account.RefreshToken)
         {
             if (next.Any(c => c < 33 || c > 126)) throw new UpstreamException(502, "清言返回了无效的登录凭据。");
-            string old = account.RefreshToken;
+            string old = unsaved?.Old ?? account.RefreshToken;
             account.RefreshToken = next;
-            try { rotated?.Invoke(old, next); }
-            catch { throw new UpstreamException(503, "清言登录态已轮换，但本机保存失败。请停止服务并重新保存登录态。"); }
+            SaveRotated(old, next);
         }
         access = value.GetString()!;
         if (access.Any(c => c < 33 || c > 126)) { access = ""; throw new UpstreamException(502, "清言返回了无效的访问令牌。"); }
         // Community-observed lifetime, not an official guarantee. Rejected tokens are invalidated.
         expires = DateTimeOffset.UtcNow.AddHours(2);
+    }
+
+    private void SaveRotated(string old, string next)
+    {
+        unsaved = (old, next);
+        try { rotated?.Invoke(old, next); unsaved = null; }
+        catch { throw new UpstreamException(503, "清言登录态已轮换，但本机保存失败。请停止服务并重新保存登录态。"); }
     }
 
     // Upstream waits; adjustable so checks do not have to wait the full time.

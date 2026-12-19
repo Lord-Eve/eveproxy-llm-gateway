@@ -170,8 +170,16 @@ try
     Check(Rejected(ManifestJson(files, "1.0.9")), "A manifest of another release must be rejected.");
     Check(Rejected(ManifestJson(files).Replace("\"engine\":", "\"extras\":")), "Unknown or missing components must be rejected.");
     Check(Rejected(ManifestJson(files).Replace("\"docs/README.md\"", "\"runtime/README.md\"")), "A file listed under the wrong component must be rejected.");
-    foreach (string unsafePath in new[] { "../escape.txt", "docs/CON.txt", "docs/a:b", "docs/trailing. ", "docs//x" })
+    foreach (string unsafePath in new[] { "../escape.txt", "docs/CON.txt", "docs/a:b", "docs/trailing. ", "docs//x",
+        "docs/COM¹.txt", "docs/COM².txt", "docs/COM³.txt", "docs/LPT¹.txt", "docs/LPT².txt", "docs/lpt³.log" })
         Check(Rejected(ManifestJson(files).Replace("\"docs/README.md\"", JsonSerializer.Serialize(unsafePath))), "Unsafe manifest paths must be rejected: " + unsafePath);
+    // v1.0.3: CheckRelative must reject all six Windows superscript device names regardless of case or extension.
+    foreach (string dev in new[] { "COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³", "com¹.dll", "lpt².exe", "sub/COM³" })
+    {
+        bool devRejected = false;
+        try { UpdatePackage.CheckRelative(dev); } catch (InvalidDataException) { devRejected = true; }
+        Check(devRejected, "CheckRelative must reject Windows superscript reserved device name: " + dev);
+    }
     Check(Rejected(ManifestJson(files).Replace(Hash("docs"), Hash("docs").ToUpperInvariant())) && Rejected(ManifestJson(files).Replace(Hash("docs"), "abc")), "Malformed hashes must be rejected.");
     Check(Rejected(ManifestJson(files.Where(f => !f.Key.Contains("hostfxr")).ToDictionary(f => f.Key, f => f.Value))) &&
           Rejected(ManifestJson(files.Where(f => f.Key != "EveProxy.Updater.exe").ToDictionary(f => f.Key, f => f.Value))),
@@ -584,12 +592,18 @@ Check(CountBars.Of(5, 9, -1) == (1, 1, 0.02), "Out-of-range counts must stay wit
     foreach (var failure in new Func<Exception>[] {
         () => new HttpRequestException(HttpRequestError.SecureConnectionError, "TLS handshake timeout"),
         () => new HttpRequestException(HttpRequestError.ResponseEnded, "unexpected EOF"),
+        () => new HttpRequestException(HttpRequestError.ProxyTunnelError, "proxy refused tunnel"),
         () => new IOException("connection reset"),
+        () => new HttpRequestException("rate limited", null, System.Net.HttpStatusCode.TooManyRequests),
         () => new HttpRequestException("busy", null, System.Net.HttpStatusCode.BadGateway) })
     {
         (found, error, var stub) = await Lookup(Split(UpdateProduct.EveProxy), attempt => attempt == 0 ? failure() : null);
         Check(error == null && found?.Version == new Version(1, 4, 0) && stub.Gets == 2, $"A transient {failure().GetType().Name} must be retried.");
     }
+    Check(UpdateLookup.Describe(new HttpRequestException(HttpRequestError.ProxyTunnelError, "proxy")) == "代理拒绝或无法建立到 GitHub 的连接", "ProxyTunnelError must produce a clear Chinese proxy description.");
+    // HTTP 429 on an asset HEAD hop must also be retried.
+    (found, error, var rateRetry) = await Lookup(Split(UpdateProduct.EveProxy), configure: g => g.RateLimitOnceAtStorage = "EveProxy-1.4.0-win-x64-app.zip");
+    Check(error == null && found?.Split == true && rateRetry.StorageHits["EveProxy-1.4.0-win-x64-app.zip"] == 2, "HTTP 429 from the asset download host must be retried on that hop.");
     (found, error, var always) = await Lookup(Split(UpdateProduct.EveProxy), _ => new HttpRequestException(HttpRequestError.SecureConnectionError, "TLS"));
     Check(error is HttpRequestException && always.Gets == 3 && UpdateLookup.Describe(error).Contains("TLS"), "Retries must stop after three attempts and name the TLS failure.");
     (found, error, var slow) = await Lookup(Split(UpdateProduct.EveProxy), latestDelay: TimeSpan.FromSeconds(5));
@@ -703,6 +717,7 @@ sealed class StubGitHub(string releases, Dictionary<string, long> assets, Func<i
     public readonly HashSet<string> MissingAtStorage = [];
     public TimeSpan HopDelay = TimeSpan.Zero;
     public string? FailOnceAtStorage;
+    public string? RateLimitOnceAtStorage;
     public readonly Dictionary<string, int> FirstHopHits = [], StorageHits = [];
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellation)
     {
@@ -736,6 +751,7 @@ sealed class StubGitHub(string releases, Dictionary<string, long> assets, Func<i
             lock (Methods) hits = StorageHits[name] = StorageHits.GetValueOrDefault(name) + 1;
             await Task.Delay(HopDelay, cancellation);
             if (name == FailOnceAtStorage && hits == 1) throw new HttpRequestException(HttpRequestError.SecureConnectionError, "TLS handshake timeout");
+            if (name == RateLimitOnceAtStorage && hits == 1) return new HttpResponseMessage(System.Net.HttpStatusCode.TooManyRequests);
             if (MissingAtStorage.Contains(name)) return new HttpResponseMessage(System.Net.HttpStatusCode.NotFound);
             var ok = new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new ByteArrayContent([]) };
             ok.Content.Headers.ContentLength = assets[name];

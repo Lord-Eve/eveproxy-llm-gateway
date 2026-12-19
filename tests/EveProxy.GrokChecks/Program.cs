@@ -104,6 +104,15 @@ Check(manyGrok["tools"]!.AsArray().Count == 80 && manyGrok["input"]!.AsArray().C
 BadRequest(() => GrokProtocol.Chat(Element(unsupportedEffort), replay), "Grok 4.7 cannot disable reasoning; reject the inherited DeepSeek none setting locally.");
 unsupportedEffort["reasoning_effort"] = "low";
 Check(GrokProtocol.Chat(Element(unsupportedEffort), replay)["reasoning"]?["effort"]?.ToString() == "low", "Grok 4.7 must retain a valid low-effort test request.");
+// v0.4.1: grok-4.7 accepts xhigh, whereas grok-4.5 rejects both none and xhigh with clear messages.
+unsupportedEffort["reasoning_effort"] = "xhigh";
+Check(GrokProtocol.Chat(Element(unsupportedEffort), replay)["reasoning"]?["effort"]?.ToString() == "xhigh", "Grok 4.7 must allow xhigh reasoning effort.");
+unsupportedEffort["model"] = "grok-4.5";
+BadRequest(() => GrokProtocol.Chat(Element(unsupportedEffort), replay), "Grok 4.5 must reject unsupported xhigh reasoning effort.");
+unsupportedEffort["reasoning_effort"] = "none";
+BadRequest(() => GrokProtocol.Chat(Element(unsupportedEffort), replay), "Grok 4.5 must reject reasoning_effort=none.");
+unsupportedEffort["reasoning_effort"] = "low";
+Check(GrokProtocol.Chat(Element(unsupportedEffort), replay)["reasoning"]?["effort"]?.ToString() == "low", "Grok 4.5 must retain low reasoning effort.");
 unsupportedEffort["model"] = "grok-4.20-0309-reasoning";
 Check(GrokProtocol.Chat(Element(unsupportedEffort), replay)["reasoning"] == null, "Fixed-reasoning Grok models must not receive unsupported effort controls.");
 var parameterFailure = new FakeGrok { Mode = "bad-param" };
@@ -113,6 +122,22 @@ using (var failedHttp = new HttpClient(parameterFailure))
     try { await foreach (var frame in new GrokClient(failedHttp, FixtureAccount()).EventsAsync(GrokProtocol.Chat(Element(unsupportedEffort), replay), default)) { } }
     catch (UpstreamException ex) { classified = ex.Status == 400 && ex.Message.Contains("param=reasoning.effort") && ex.Message.Contains("invalid_argument") && !ex.Message.Contains("fixture-secret") && !ex.Message.Contains("private prompt"); }
     Check(classified && parameterFailure.Requests == 1 && parameterFailure.Refreshes == 0, "Upstream parameter errors must preserve HTTP 400 with safe fields, without leaking raw messages, refreshing or retrying.");
+}
+// v0.4.1: HTTP 422 preservation, non-whitelisted field suppression, and >16 KiB error-body truncation.
+foreach (var (mode, expectedStatus, mustContain, mustExclude, label) in new[]
+{
+    ("bad-param-422", 422, new[] { "code=unsupported_value", "param=temperature" }, new[] { "fixture-secret" }, "HTTP 422 whitelisted parameter error"),
+    ("bad-param-unlisted", 400, new[] { "未提供可安全展示的错误字段" }, new[] { "secret_internal_code", "secret_token_param" }, "non-whitelisted error fields"),
+    ("bad-param-huge", 400, new[] { "响应过大，已省略详情" }, new[] { "fixture-secret" }, "oversized >16 KiB error body")
+})
+{
+    var pf = new FakeGrok { Mode = mode };
+    using var pfHttp = new HttpClient(pf);
+    UpstreamException? caught = null;
+    try { await foreach (var _ in new GrokClient(pfHttp, FixtureAccount()).EventsAsync(GrokProtocol.Chat(Element(unsupportedEffort), replay), default)) { } }
+    catch (UpstreamException ex) { caught = ex; }
+    Check(caught != null && caught.Status == expectedStatus && mustContain.All(s => caught.Message.Contains(s, StringComparison.Ordinal)) && mustExclude.All(s => !caught.Message.Contains(s, StringComparison.Ordinal)) && pf.Requests == 1,
+        $"Grok parameter error handling for {label} must preserve status {expectedStatus} and emit only whitelisted safe text.");
 }
 var prepared = GrokProtocol.Chat(Element(ChatRequest()), replay);
 Check(prepared["instructions"]?.ToString() == "使用搜索结果回答" && prepared["input"]!.AsArray().Count == 1 && prepared["tools"]![0]!["name"]?.ToString() == "mcp__exa__web_search_exa" && prepared["tools"]![0]!["function"] == null, "Chat messages and nested tools must be converted to native Responses without prompt simulation.");
@@ -214,6 +239,49 @@ await using (var canceledGateway = new GrokGateway(cancelSettings, handler: wait
     var reuse = new TcpListener(IPAddress.Loopback, cancelSettings.Port); reuse.Start(); reuse.Stop();
     Check(watch.Elapsed < TimeSpan.FromSeconds(6), "Stopping must cancel the upstream request, clear replay state and release the local port.");
 }
+// v1.5.1 regression: Grok local gateway raises Kestrel body limit above 1 MB (to 32 MB).
+{
+    var largeSettings = FixtureSettings();
+    var largeHandler = new FakeGrok { Mode = "text" };
+    await using var largeGateway = new GrokGateway(largeSettings, handler: largeHandler);
+    await largeGateway.StartAsync();
+    using var largeApi = new HttpClient(new HttpClientHandler { UseProxy = false }) { BaseAddress = new Uri(largeSettings.BaseUrl + "/") };
+    largeApi.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", largeSettings.ApiKey);
+    var largeReq = new JsonObject { ["model"] = "grok-build", ["stream"] = false, ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = new string('a', 1_200_000) }) };
+    using var largeResp = await largeApi.PostAsync("chat/completions", new StringContent(largeReq.ToJsonString(), Encoding.UTF8, "application/json"));
+    Check(largeResp.StatusCode == HttpStatusCode.OK && largeHandler.Requests == 1, $"Grok local gateway must accept request bodies larger than 1 MB (got {(int)largeResp.StatusCode}).");
+}
+// Fix #1a regression: a queued Grok request waiting on gate must re-check state == 3 after acquiring gate.
+{
+    var raceSettings = FixtureSettings();
+    var raceHandler = new FakeGrok { Mode = "deny-after-barrier" };
+    await using var raceGateway = new GrokGateway(raceSettings, handler: raceHandler);
+    await raceGateway.StartAsync();
+    using var raceApi = new HttpClient(new HttpClientHandler { UseProxy = false }) { BaseAddress = new Uri(raceSettings.BaseUrl + "/") };
+    raceApi.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", raceSettings.ApiKey);
+    var firstReq = raceApi.PostAsync("chat/completions", new StringContent(ChatRequest().ToJsonString(), Encoding.UTF8, "application/json"));
+    await raceHandler.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    var secondReq = raceApi.PostAsync("chat/completions", new StringContent(ChatRequest().ToJsonString(), Encoding.UTF8, "application/json"));
+    await Task.Delay(150);
+    raceHandler.Barrier.TrySetResult();
+    using var r1 = await firstReq;
+    using var r2 = await secondReq;
+    Check((int)r1.StatusCode == 401 && (int)r2.StatusCode == 503 && raceHandler.Requests == 1 && raceGateway.Status("status").GetProperty("invalid").GetInt32() == 1,
+        $"A queued Grok request must see state == 3 after gate.WaitAsync without hitting upstream or clearing invalid (r1={(int)r1.StatusCode}, r2={(int)r2.StatusCode}, calls={raceHandler.Requests}).");
+}
+// Fix #1b regression: failed GrokGateway.StartAsync must dispose the bound loopback port.
+{
+    var failSettings = FixtureSettings();
+    failSettings.Accounts[0].AccessToken = "";
+    failSettings.Accounts[0].TokenExpiresAt = 0;
+    var failHandler = new FakeGrok { RefreshRateLimited = true };
+    var failGateway = new GrokGateway(failSettings, handler: failHandler);
+    bool failedStart = false;
+    try { await failGateway.StartAsync(); } catch (UpstreamException) { failedStart = true; }
+    bool portFreed = false;
+    try { var probe = new TcpListener(IPAddress.Loopback, failSettings.Port); probe.Start(); probe.Stop(); portFreed = true; } catch (SocketException) { }
+    Check(failedStart && portFreed, "A failed GrokGateway.StartAsync must release its bound loopback port.");
+}
 Console.WriteLine($"PASS: {checks} Grok OAuth, protocol and mock Exa loop checks (no real login or model calls)");
 
 sealed class FakeGrok : HttpMessageHandler
@@ -224,6 +292,7 @@ sealed class FakeGrok : HttpMessageHandler
     private bool returnedUnauthorized;
     public Dictionary<string, string> LastHeaders = new();
     public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource Barrier { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public static JsonObject CallResponse() => JsonNode.Parse("""{"id":"resp_fixture","object":"response","status":"completed","output":[{"type":"reasoning","id":"rs_fixture","encrypted_content":"fixture-encrypted-reasoning","summary":[]},{"type":"function_call","id":"fc_fixture","call_id":"call_fixture","name":"mcp__exa__web_search_exa","arguments":"{\"query\":\"鲸鱼资料\"}"}],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}""")!.AsObject();
     private static JsonObject TextResponse() => JsonNode.Parse("""{"id":"resp_final","object":"response","status":"completed","output":[{"type":"message","id":"msg_fixture","role":"assistant","content":[{"type":"output_text","text":"根据模拟 Exa 结果，鲸鱼是哺乳动物。"}]}],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}""")!.AsObject();
     private static HttpResponseMessage Json(string value) => new(HttpStatusCode.OK) { Content = new StringContent(value, Encoding.UTF8, "application/json") };
@@ -248,7 +317,11 @@ sealed class FakeGrok : HttpMessageHandler
         if (Mode == "wait") await Task.Delay(Timeout.InfiniteTimeSpan, cancellation);
         if (Mode == "rate") return new(HttpStatusCode.TooManyRequests) { Content = new StringContent("do not expose token or raw quota error") };
         if (Mode == "denied") return new(HttpStatusCode.Forbidden);
+        if (Mode == "deny-after-barrier") { await Barrier.Task.WaitAsync(cancellation); return new(HttpStatusCode.Forbidden); }
         if (Mode == "bad-param") return new(HttpStatusCode.BadRequest) { Content = new StringContent("""{"error":{"code":"invalid_argument","param":"reasoning.effort","message":"fixture-secret and private prompt must not leak"}}""", Encoding.UTF8, "application/json") };
+        if (Mode == "bad-param-422") return new(HttpStatusCode.UnprocessableEntity) { Content = new StringContent("""{"error":{"code":"unsupported_value","param":"temperature","message":"fixture-secret"}}""", Encoding.UTF8, "application/json") };
+        if (Mode == "bad-param-unlisted") return new(HttpStatusCode.BadRequest) { Content = new StringContent("""{"error":{"code":"secret_internal_code","param":"secret_token_param","message":"raw secret"}}""", Encoding.UTF8, "application/json") };
+        if (Mode == "bad-param-huge") return new(HttpStatusCode.BadRequest) { Content = new StringContent("{\"error\":{\"code\":\"invalid_argument\",\"message\":\"fixture-secret " + new string('z', 20000) + "\"}}", Encoding.UTF8, "application/json") };
         if (Mode == "unauthorized-once" && !returnedUnauthorized) { returnedUnauthorized = true; return new(HttpStatusCode.Unauthorized); }
         LastBody = await request.Content!.ReadAsStringAsync(cancellation);
         var parsed = JsonNode.Parse(LastBody)!;

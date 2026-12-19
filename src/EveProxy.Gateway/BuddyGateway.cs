@@ -134,12 +134,13 @@ public sealed class BuddyGateway : ILocalGateway
                 if (started) return; started = true; OpenAiSse.PrepareStreamHeaders(context);
                 if (!responses) await OpenAiSse.WriteChatChunkAsync(context, completionId, created, model, new { role = "assistant", content = "" }, null, cancellation.Token);
             }
-            Slot? pinned = null; bool waitedBusy = false;
-            // Each pass either ends the request or sets an account aside (6004 cools it for this model), apart from
-            // one wait on 14003 with the same account, so the loop is bounded by the number of accounts.
+            Slot? pinned = null; bool waitedBusy = false; HashSet<Slot>? tried = null;
+            // Each pass either ends the request or sets an account aside (6004 cools it for this model and records
+            // it in tried), apart from one wait on 14003 with the same account, so the loop is strictly bounded by
+            // the number of accounts even if wall-clock time advances past an earlier account's resetAt.
             while (true)
             {
-                var slot = Take(model, pinned);
+                var slot = Take(model, pinned, tried);
                 if (!counted) { Interlocked.Increment(ref total); counted = true; }
                 current = slot; lock (poolLock) slot.State = 1;
                 var result = new BuddyResult();
@@ -167,7 +168,11 @@ public sealed class BuddyGateway : ILocalGateway
                         log?.Invoke($"{settings.ProviderName}模型 {model} 繁忙（14003），{Math.Ceiling(wait.TotalSeconds)} 秒后用同一账号重试一次。");
                         await Task.Delay(wait, cancellation.Token);
                     }
-                    else pinned = null;
+                    else
+                    {
+                        (tried ??= []).Add(slot);
+                        pinned = null;
+                    }
                     continue;
                 }
                 var reply = result.Complete(request);
@@ -209,7 +214,7 @@ public sealed class BuddyGateway : ILocalGateway
     }
 
     // Chooses the account for one upstream attempt and takes its hourly allowance, or refuses the request.
-    private Slot Take(string model, Slot? pinned)
+    private Slot Take(string model, Slot? pinned, HashSet<Slot>? tried)
     {
         var now = clock(); string name = settings.ProviderName;
         lock (poolLock)
@@ -225,6 +230,13 @@ public sealed class BuddyGateway : ILocalGateway
             foreach (var slot in order)
             {
                 if (slot.Invalid || slot.Restricted) continue;
+                if (pinned == null && tried != null && tried.Contains(slot))
+                {
+                    cooling = true;
+                    if (slot.Cooldowns.TryGetValue(model, out var triedUntil) && triedUntil > now)
+                        earliest = earliest is { } e && e < triedUntil ? e : triedUntil;
+                    continue;
+                }
                 if (slot.Cooldowns.TryGetValue(model, out var until))
                 {
                     if (until > now) { cooling = true; earliest = earliest is { } e && e < until ? e : until; continue; }
@@ -242,8 +254,9 @@ public sealed class BuddyGateway : ILocalGateway
                 return slot;
             }
             if (!cooling) throw new PoolRefusal(429, "已达到本机每账号每小时请求上限。", earliest);
+            var recoverAt = earliest ?? now + TimeSpan.FromSeconds(1);
             string which = slots.Length > 1 ? "所有可用账号" : "当前账号";
-            throw new PoolRefusal(429, $"{name}{which}的模型 {model} 都在冷却{(capped ? "或已达本机每小时请求上限" : "")}（上游代码 6004），最早 {FormatLocal(earliest!.Value)} 恢复。", earliest);
+            throw new PoolRefusal(429, $"{name}{which}的模型 {model} 都在冷却{(capped ? "或已达本机每小时请求上限" : "")}（上游代码 6004），最早 {FormatLocal(recoverAt)} 恢复。", recoverAt);
         }
     }
 

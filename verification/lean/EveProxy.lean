@@ -4,5 +4,6 @@ import EveProxy.Security.Model
 import EveProxy.Update.Paths
 import EveProxy.Update.Guards
 import EveProxy.Update.Zip
+import EveProxy.Domain.Invariants
 import EveProxy.Extracted
 import EveProxy.Conformance

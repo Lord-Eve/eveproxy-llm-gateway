@@ -9,7 +9,7 @@ import EveProxy.Architecture.Rules
   theorems instantiate the general results with those facts.
 -/
 namespace EveProxy.Conformance
-open EveProxy.Architecture EveProxy.Security EveProxy.Update
+open EveProxy.Architecture EveProxy.Security EveProxy.Update EveProxy.Domain
 
 abbrev arch : Architecture := Extracted.architecture
 
@@ -141,5 +141,35 @@ theorem zip_entries_stay_inside (base : Path Char) (name : List Char)
 theorem device_names_never_extracted (p : List Char)
     (h : Zip.matchesDevice Zip.documentedDeviceNames p = true) : ¬ Zip.Accepted Extracted.zipRules p :=
   Zip.device_names_rejected _ zip_device_names_covered p h
+
+/-! ### Implicit channel, gateway, isolation, redaction and update-redirect invariants -/
+
+theorem channels_well_configured : ChannelsWellConfigured Extracted.channelFacts := by decide
+theorem gateway_hardened : GatewayHardened Extracted.gatewaySecurity := by decide
+theorem buddy_regions_disjoint : BuddyRegionsDisjoint Extracted.isolationFacts := by decide
+theorem redactor_complete : RedactorComplete Extracted.isolationFacts := by decide
+theorem update_lookup_hardened : UpdateLookupHardened Extracted.updateLookup := by decide
+theorem buddy_pool_hardened : BuddyPoolHardened Extracted.buddyPool := by decide
+theorem fix_guards_present : FixGuardsPresent Extracted.fixGuards := by decide
+
+/-- Moving any channel in `Providers.DefaultOrder` preserves all 6 channels without losing or duplicating any. -/
+theorem default_order_move_preserves_channels (p : String) (toIdx : Nat) (x : String) :
+    (moveChannel Extracted.channelFacts.defaultOrder p toIdx).length = 6 ∧
+    (x ∈ moveChannel Extracted.channelFacts.defaultOrder p toIdx ↔ x ∈ Extracted.channelFacts.defaultOrder) :=
+  ⟨by rw [moveChannel_preserves_length]; decide,
+   moveChannel_preserves_membership channels_well_configured.2.2.2.1 p toIdx x⟩
+
+/-- No hostname is accepted by both CodeBuddy (domestic) and WorkBuddy (international). -/
+theorem buddy_realms_never_overlap {h : List Char}
+    (hc : h ∈ codeBuddyDomains Extracted.isolationFacts)
+    (hw : h ∈ workBuddyDomains Extracted.isolationFacts) : False :=
+  buddy_no_shared_host buddy_regions_disjoint hc hw
+
+/-- Every redirect hop accepted by `UpdateLookup.SizeAsync` from `https://github.com/` stays HTTPS,
+    never loops back to localhost, and carries no embedded UserInfo credentials. -/
+theorem github_asset_redirects_safe (chain : List RedirectUri)
+    (hall : ∀ u ∈ chain, hopAllowed false u = true) :
+    ∀ u ∈ chain, u.scheme = "https" ∧ u.isLoopback = false ∧ u.hasUserInfo = false :=
+  github_redirect_chain_safe chain hall
 
 end EveProxy.Conformance

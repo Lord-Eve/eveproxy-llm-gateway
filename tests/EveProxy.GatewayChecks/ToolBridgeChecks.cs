@@ -137,6 +137,14 @@ internal static class ToolBridgeChecks
             check((int)response.StatusCode == 502 && !body.Contains("\"tool_calls\"") && !body.Contains("[DONE]"), "Invalid streaming arguments must fail before any executable tool event is emitted.");
         }
         check(toolLogs.Any(l => l.Contains("原始回复") && l.Contains("[call:" + ToolName + "]{}") && !l.Contains('\n')), "An unparseable tool reply must be logged on one line so its actual format can be diagnosed.");
+        // v0.6.5: raw unparseable reply log must truncate at 800 characters with ellipsis and redact saved credentials.
+        toolLogs.Clear();
+        string longTailMarker = "TAIL_BEYOND_800_CHARS";
+        upstream.Reply = "[function_calls]\n[call:" + ToolName + "]{\"bad\":\"" + settings.ApiKey + ":" + settings.Accounts[0].RefreshToken + ":" + new string('x', 820) + longTailMarker + "\"}\n[/function_calls]";
+        using (var response = await Send(Request())) check((int)response.StatusCode == 502, "Oversized unparseable tool reply must fail with 502.");
+        string? rawLog = toolLogs.FirstOrDefault(l => l.Contains("原始回复"));
+        check(rawLog != null && rawLog.EndsWith("…", StringComparison.Ordinal) && !rawLog.Contains(longTailMarker, StringComparison.Ordinal) && !rawLog.Contains(settings.ApiKey, StringComparison.Ordinal) && !rawLog.Contains(settings.Accounts[0].RefreshToken, StringComparison.Ordinal),
+            "Unparseable tool reply diagnostics must cap at 800 characters and redact local keys and refresh tokens.");
         // The web page may rewrite text it already sent, which corrupts concatenated deltas.
         upstream.Snapshots = ["[function_calls]\n[ca", "\\[function\\_calls\\]\n\\[call:" + ToolName.Replace("_", "\\_") + "\\]{\"query\":\"鲸鱼资料\"}\\[/call\\]\n\\[/function\\_calls\\]"];
         using (var response = await Send(Request()))
@@ -158,6 +166,37 @@ internal static class ToolBridgeChecks
             using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
             string content = json.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString()!;
             check(response.IsSuccessStatusCode && content.StartsWith("画好了，给你～") && content.Contains("![图像](https://fixture.example/drawn.png)"), "Without tools, a built-in image must be returned as a Markdown link instead of being dropped.");
+        }
+        // v0.6.6: streaming mode must also append the Markdown image link when tools are off, and fail when tools are on.
+        using (var response = await Send(Request("none", stream: true)))
+        {
+            string body = await response.Content.ReadAsStringAsync();
+            var streamed = new StringBuilder();
+            foreach (string line in body.Split('\n').Where(l => l.StartsWith("data: {", StringComparison.Ordinal)))
+            {
+                using var frame = JsonDocument.Parse(line[6..]);
+                if (frame.RootElement.TryGetProperty("choices", out var ch) && ch.GetArrayLength() > 0 && ch[0].GetProperty("delta").TryGetProperty("content", out var piece))
+                    streamed.Append(piece.GetString());
+            }
+            check(response.IsSuccessStatusCode && streamed.ToString().Contains("![图像](https://fixture.example/drawn.png)", StringComparison.Ordinal) && body.EndsWith("data: [DONE]\n\n", StringComparison.Ordinal),
+                "Streaming without tools must append the built-in image Markdown link before [DONE].");
+        }
+        using (var response = await Send(Request(stream: true)))
+        {
+            string body = await response.Content.ReadAsStringAsync();
+            string errorMsg = "";
+            foreach (string line in body.Split('\n').Where(l => l.StartsWith("data: {", StringComparison.Ordinal)))
+            {
+                using var frame = JsonDocument.Parse(line[6..]);
+                if (frame.RootElement.TryGetProperty("error", out var err) && err.TryGetProperty("message", out var msg)) errorMsg += msg.GetString();
+            }
+            if (errorMsg.Length == 0 && body.StartsWith('{'))
+            {
+                using var doc = JsonDocument.Parse(body);
+                if (doc.RootElement.TryGetProperty("error", out var err) && err.TryGetProperty("message", out var msg)) errorMsg = msg.GetString() ?? "";
+            }
+            check(errorMsg.Contains("内置画图", StringComparison.Ordinal) && !body.EndsWith("data: [DONE]\n\n", StringComparison.Ordinal),
+                "Streaming with tools must fail when Qingyan falls back to built-in drawing instead of finishing as success.");
         }
         upstream.ImageUrl = null;
         // A later snapshot that rewrites earlier text must replace it, not be appended to it.

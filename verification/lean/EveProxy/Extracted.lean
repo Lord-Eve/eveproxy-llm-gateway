@@ -4,9 +4,10 @@ import EveProxy.Architecture.Model
 import EveProxy.Security.Model
 import EveProxy.Update.Guards
 import EveProxy.Update.Zip
+import EveProxy.Domain.Invariants
 
 namespace EveProxy.Extracted
-open EveProxy.Architecture EveProxy.Security EveProxy.Update
+open EveProxy.Architecture EveProxy.Security EveProxy.Update EveProxy.Domain
 
 def architecture : Architecture := [
   { name := "EveProxy", role := .product,
@@ -156,5 +157,54 @@ def zipRules : Zip.ZipRules where
   rejectsTrailingDot := true
   rejectsTrailingSpace := true
   normalizesBackslash := true
+
+def channelFacts : ChannelFacts where
+  switchOnlySetsProvider := true
+  switchClearsStartFailure := true
+  engineRendersOnlyDeepSeek := true
+  defaultOrder := ["deepseek", "qingyan", "grok", "codebuddy", "workbuddy", "deepai"]
+
+def gatewaySecurity : GatewaySecurityFacts where
+  httpDisablesAutoRedirect := true
+  httpDisablesCookies := true
+  kestrelClearsLogging := true
+  kestrelHidesServerHeader := true
+  bearerUsesFixedTimeEquals := true
+  oauthUsesLoopbackServer := true
+  oauthZeroBodyLimit := true
+  oauthNoStoreHeader := true
+  oauthFrameAncestorsNone := true
+  oauthChecksGetMethod := true
+  oauthChecksExactPath := true
+  oauthChecksStateFixedTime := true
+
+def isolationFacts : IsolationFacts where
+  codeBuddyLoginHosts := ["copilot.tencent.com", "www.codebuddy.cn", "codebuddy.cn", "www.workbuddy.cn", "workbuddy.cn"]
+  workBuddyLoginHosts := ["www.workbuddy.ai", "workbuddy.ai", "auth.workbuddy.ai", "www.codebuddy.ai", "codebuddy.ai"]
+  workBuddyExtraDomains := ["api.workbuddy.ai"]
+  redactedFields := ["Password", "DeviceId", "Login", "RefreshToken", "AccessToken", "BuddyUserId", "BuddyEnterpriseId", "ApiKey", "ProxyUrl", "adminSecret"]
+  redactorSortsLongestFirst := true
+  redactorHidesUnknownAuthLines := true
+
+def updateLookup : UpdateLookupFacts where
+  defaultOriginIsHttpsGitHub := true
+  overrideRequiresLoopbackNoUserInfo := true
+  redirectRejectsUserInfo := true
+  redirectNonLoopbackRequiresHttpsNoLoopback := true
+
+def buddyPool : BuddyPoolFacts where
+  poolOffEnforcesSingleAcrossBothBuddy := true
+  poolRejectsDuplicateBuddyUserId := true
+  noLegacyVersionHeader := true
+  gatewayRedactsLogAndErrors := true
+  poolOffTurnsOffRoundRobinAndDisablesExtras := true
+  grokAndQingyanUseMaxRequestBytes := true
+
+def fixGuards : FixGuards where
+  grokRechecksInvalidAfterGate := true
+  grokStartDisposesOnFailure := true
+  qingyanRetriesUnsavedRotation := true
+  buddyEnvelopeUsesErrorDetail := true
+  buddyPoolTracksTriedSlots := true
 
 end EveProxy.Extracted

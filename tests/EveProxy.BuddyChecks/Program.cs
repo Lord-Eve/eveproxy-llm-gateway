@@ -226,9 +226,18 @@ foreach (string provider in new[] { Providers.CodeBuddy, Providers.WorkBuddy })
     using (var response = await Send(api, Request())) Check((int)response.StatusCode == 502, "Upstream must not invoke undeclared tools.");
     handler.Mode = "rate";
     using (var response = await Send(api, Request())) Check((int)response.StatusCode == 429, "Upstream rate limits must be distinguishable from authorization errors.");
+    // v0.6.3: 11158 plan restriction through the full local gateway must return HTTP 403 and keep the account usable (not invalid=1).
+    foreach (string planMode in new[] { "plan-http", "plan-sse" })
+    {
+        handler.Mode = planMode;
+        using var planResp = await Send(api, Request());
+        string planBody = await planResp.Content.ReadAsStringAsync();
+        Check((int)planResp.StatusCode == 403 && planBody.Contains("套餐") && planBody.Contains("11158") && gateway.Status("status").GetProperty("invalid").GetInt32() == 0,
+            $"BuddyGateway must surface 11158 ({planMode}) as HTTP 403 plan error without invalidating the account.");
+    }
     handler.Mode = "unauthorized-once"; int beforeRequests = handler.Requests;
     using (var response = await Send(api, Request())) Check(response.IsSuccessStatusCode && handler.Requests == beforeRequests + 2 && handler.Refreshes == 1, "A pre-stream HTTP 401 may refresh and retry only once.");
-    Check(!string.Join('\n', logs).Contains("fixture-buddy-access", StringComparison.Ordinal) && gateway.Status("stats").GetProperty("failed_requests").GetInt32() == 4, "Stats must count failed calls while logs exclude credentials and raw private errors.");
+    Check(!string.Join('\n', logs).Contains("fixture-buddy-access", StringComparison.Ordinal) && gateway.Status("stats").GetProperty("failed_requests").GetInt32() == 6, "Stats must count failed calls while logs exclude credentials and raw private errors.");
 }
 
 var streamSettings = Fixture(Providers.WorkBuddy); var streamHandler = new FakeBuddy(Providers.WorkBuddy);
@@ -378,6 +387,8 @@ sealed class FakeBuddy(string provider) : HttpMessageHandler
         if (request.Headers.Authorization?.Parameter?.StartsWith("fixture-buddy-access-", StringComparison.Ordinal) != true) throw new Exception("Chat must use the access token rather than the refresh token.");
         if (Mode == "wait") await Task.Delay(Timeout.InfiniteTimeSpan, cancellation);
         if (Mode == "rate") return Json(new { code = 11135, message = "private upstream error fixture-buddy-access must not be reflected" }, HttpStatusCode.TooManyRequests);
+        if (Mode == "plan-http") return Json(new { code = 11158, msg = "model [gemini] is not allowed for user type [personal_free_user]" }, HttpStatusCode.BadRequest);
+        if (Mode == "plan-sse") return new(HttpStatusCode.OK) { Content = new StringContent("data: {\"code\":11158,\"msg\":\"model [gemini] is not allowed for user type [personal_free_user]\"}\n\n", Encoding.UTF8, "text/event-stream") };
         if (Mode == "unauthorized-once" && !retried) { retried = true; return Json(new { code = 401 }, HttpStatusCode.Unauthorized); }
         if (request.Content?.Headers.ContentType?.MediaType != "application/json" || request.Content.Headers.ContentType.CharSet != "utf-8") throw new Exception("The upstream chat body must be declared as UTF-8 JSON.");
         LastBody = await request.Content.ReadAsStringAsync(cancellation);
