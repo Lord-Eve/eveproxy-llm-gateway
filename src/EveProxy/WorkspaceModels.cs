@@ -8,6 +8,7 @@ using System.Windows;
 using System.Windows.Data;
 using System.Windows.Media;
 using EveProxy.Core;
+using EveProxy.Gateway;
 
 namespace EveProxy;
 
@@ -75,7 +76,27 @@ public static class AccountDisplay
         _ => account.Login.Length > 0 ? "独立 device_id" : "尚未填写登录信息"
     };
 
-    public static string CardSubtitle(Account account) => CredentialLabel(account) + " · " + (account.Enabled ? "已启用" : "已停用");
+    // CodeBuddy / WorkBuddy pool state while the service runs (account id → 可用 / 冷却到 HH:MM（模型） / 授权失效),
+    // filled from the gateway on each status poll and cleared when the service stops.
+    public static Dictionary<string, string> PoolStates { get; } = new(StringComparer.Ordinal);
+
+    public static string CardSubtitle(Account account) => CredentialLabel(account) + " · " + StateLabel(account);
+
+    public static string StateLabel(Account account)
+    {
+        if (Providers.IsBuddy(account.Provider) && account.BuddyRestricted && !account.Enabled) return "受限需申诉";
+        if (account.Enabled && Providers.IsBuddy(account.Provider) && PoolStates.TryGetValue(account.Id, out var live)) return live;
+        return account.Enabled ? "已启用" : "已停用";
+    }
+
+    // One account's line for the list: the soonest-ending cooldown, with how many other models also cool.
+    public static string PoolStateText(BuddyAccountStatus status, DateTimeOffset? pausedUntil) => status.State switch
+    {
+        BuddyAccountState.Restricted => "受限需申诉",
+        BuddyAccountState.Invalid => "授权失效",
+        BuddyAccountState.Cooling => $"冷却到 {BuddyGateway.FormatLocal(status.Cooldowns[0].Until)}（{status.Cooldowns[0].Model}{(status.Cooldowns.Count > 1 ? $" 等 {status.Cooldowns.Count} 个模型" : "")}）",
+        _ => pausedUntil is { } until ? $"号池暂停到 {BuddyGateway.FormatLocal(until)}" : "可用"
+    };
 
     // The quota tag is DeepAI Code's (§3); other channels show one only after a balance query returned a value.
     public static bool ShowsQuota(Account account) =>

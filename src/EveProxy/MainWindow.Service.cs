@@ -143,6 +143,7 @@ public partial class MainWindow
             catch (Exception ex) { Tell("引擎已退出，清理运行文件失败：" + ex.GetType().Name); }
         }
         UpdateState();
+        RefreshBuddyPoolStates();
         if (polling || !engine.IsReady || !engine.IsRunning || stopInProgress) return;
         polling = true;
         try
@@ -171,6 +172,19 @@ public partial class MainWindow
             }
         }
         finally { polling = false; }
+    }
+
+    // Account rows show 可用 / 冷却到 HH:MM（模型） / 受限需申诉 while a CodeBuddy / WorkBuddy service runs; the
+    // runtime state goes away with the service, the restriction mark stays on the saved account.
+    private void RefreshBuddyPoolStates()
+    {
+        var snapshot = engine.IsReady ? engine.BuddyPool() : null;
+        var next = snapshot?.Accounts.ToDictionary(a => a.AccountId, a => AccountDisplay.PoolStateText(a, snapshot.PausedUntil), StringComparer.Ordinal)
+            ?? new Dictionary<string, string>(StringComparer.Ordinal);
+        if (next.Count == AccountDisplay.PoolStates.Count && next.All(pair => AccountDisplay.PoolStates.TryGetValue(pair.Key, out var shown) && shown == pair.Value)) return;
+        AccountDisplay.PoolStates.Clear();
+        foreach (var pair in next) AccountDisplay.PoolStates[pair.Key] = pair.Value;
+        if (AccountList.Items.Count > 0) RefreshAccountBadges();
     }
 
     private static long Count(JsonElement element, string key) =>

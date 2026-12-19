@@ -85,6 +85,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             ApplyRotatedSettings(candidate);
         });
         engine.BuddyTokensChanged += (id, tokens) => Dispatcher.Invoke(() => SaveBuddyTokens(settings.Provider, id, tokens));
+        // Synchronous, as for rotated tokens: a failed save reaches the gateway, which logs it.
+        engine.BuddyAccountRestricted += id => Dispatcher.Invoke(() => MarkBuddyRestricted(id));
         Loaded += (_, _) => { NameCaptionButtons(); Initialize(); };
         // The startup list can change outside the program (Task Manager, Settings, another copy), so it is re-read on return.
         RefreshStartupState();
@@ -248,6 +250,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             BuddyModelBox.Text = settings.Model;
             QingyanThinkingBox.IsChecked = settings.QingyanThinking;
             QingyanReuseBox.IsChecked = settings.QingyanReuseConversation;
+            BuddyPoolBox.IsChecked = settings.BuddyPool;
+            BuddyRoundRobinBox.IsChecked = settings.BuddyRoundRobin;
         }
         finally { loadingProvider = false; }
 
@@ -259,6 +263,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
         GrokModelPanel.Visibility = GrokCredentials.Visibility = grok ? Visibility.Visible : Visibility.Collapsed;
         BuddyModelPanel.Visibility = buddy || deepAi ? Visibility.Visible : Visibility.Collapsed;
+        BuddyPoolPanel.Visibility = buddy ? Visibility.Visible : Visibility.Collapsed;
+        BuddyRoundRobinRow.Visibility = buddy && settings.BuddyPool ? Visibility.Visible : Visibility.Collapsed;
         ModelHintRow.SetResourceReference(FrameworkElement.StyleProperty, hasModelSelector ? "EpRow" : "EpFirstRow");
         ModelHint.FontSize = hasModelSelector ? 12 : 13;
         ModelHint.SetResourceReference(TextBlock.ForegroundProperty, hasModelSelector ? "EpSecondary" : "EpText");
@@ -341,6 +347,47 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         catch (Exception ex) { LoadSettings(); Error(ex); }
     }
 
+    private void BuddyPoolOption_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!initialized || loadingProvider) return;
+        try
+        {
+            var candidate = Clone();
+            candidate.BuddyPool = BuddyPoolBox.IsChecked == true;
+            // Round robin belongs to the pool; turning the pool off also turns it off.
+            candidate.BuddyRoundRobin = candidate.BuddyPool && BuddyRoundRobinBox.IsChecked == true;
+            // The pool covers both Buddy platforms: turning it off keeps the first enabled account of each.
+            var disabled = new List<string>();
+            if (!candidate.BuddyPool)
+                foreach (string provider in new[] { Providers.CodeBuddy, Providers.WorkBuddy })
+                    foreach (var extra in candidate.Accounts.Where(a => a.Provider == provider && a.Enabled).Skip(1))
+                    {
+                        extra.Enabled = false;
+                        disabled.Add($"{Providers.DisplayName(provider)}「{extra.Name}」");
+                    }
+            Save(candidate);
+            Tell(!candidate.BuddyPool ? "号池已关闭：每个平台只启用一个账号。" + (disabled.Count > 0 ? $"已停用 {string.Join("、", disabled)}。" : "")
+                : candidate.BuddyRoundRobin ? "号池已开启，轮询：每个请求换下一个账号。"
+                : "号池已开启：一直用同一个账号，进入冷却后才换下一个。");
+        }
+        catch (Exception ex) { LoadSettings(); Error(ex); }
+    }
+
+    // 11140 during a request: the gateway has set the account aside; disable it here and keep the mark across restarts.
+    // Runs on the gateway's request through Dispatcher.Invoke. It shows no dialog (the window may sit in the tray);
+    // a failed save is thrown back to the gateway, which logs that the account still has to be disabled by hand.
+    private void MarkBuddyRestricted(string id)
+    {
+        if (quitting) return;
+        var candidate = Clone();
+        var account = candidate.Accounts.FirstOrDefault(a => a.Id == id && Providers.IsBuddy(a.Provider));
+        if (account == null) return;
+        account.Enabled = false; account.BuddyRestricted = true;
+        PrivateStorage.Save(candidate);
+        ApplyRotatedSettings(candidate);
+        Tell($"账号「{account.Name}」被上游限制（11140），已停用并标记为“受限需申诉”；号池暂停 30 分钟。");
+    }
+
     private void Save(Settings candidate)
     {
         if (engine.IsRunning || busy || stopInProgress || IsSigningIn || updating)
@@ -378,6 +425,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         ProviderBox.IsEnabled = GrokModelBox.IsEnabled = editable;
         BuddyModelBox.IsEnabled = SaveBuddyModelButton.IsEnabled = RefreshBuddyModelsButton.IsEnabled = editable;
         QingyanThinkingBox.IsEnabled = QingyanReuseBox.IsEnabled = editable;
+        BuddyPoolBox.IsEnabled = BuddyRoundRobinBox.IsEnabled = editable;
         CancelBuddyOperationButton.Visibility = buddyOperationCancellation != null || deepAiOperationCancellation != null ? Visibility.Visible : Visibility.Collapsed;
         ProbeButton.IsEnabled = ready && !busy && !stopInProgress;
         TestButton.IsEnabled = ready && poolStatus?.HasUsableAccount == true && !busy && !stopInProgress && testCancellation == null;

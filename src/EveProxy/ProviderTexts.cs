@@ -52,8 +52,8 @@ internal static class ProviderTexts
     };
 
     public static string BuddyLoginHelp(string provider) => provider == Providers.CodeBuddy
-        ? "使用微信或手机号在国内官方网页授权。每次启用一个国内账号；无需安装 CodeBuddy 或 WorkBuddy，授权后可关闭浏览器。"
-        : "在国际版官方网页通过 Google 等方式授权。每次启用一个国际账号；无需安装 WorkBuddy，授权后可关闭浏览器。";
+        ? "使用微信或手机号在国内官方网页授权。默认每次启用一个国内账号（打开号池后可启用多个）；无需安装 CodeBuddy 或 WorkBuddy，授权后可关闭浏览器。"
+        : "在国际版官方网页通过 Google 等方式授权。默认每次启用一个国际账号（打开号池后可启用多个）；无需安装 WorkBuddy，授权后可关闭浏览器。";
 
     public static string CredentialHelpButtonLabel(string provider) => provider switch
     {
@@ -75,7 +75,7 @@ internal static class ProviderTexts
     public static string StartupHint(string provider) => provider switch
     {
         Providers.DeepAi => "启动仅读取模型目录，不发送对话或自动签到；仅手动点击查额度时访问 /theos。",
-        Providers.CodeBuddy or Providers.WorkBuddy => "启动仅刷新授权并读取模型目录，不发送对话；同一区域每次启用一个账号。",
+        Providers.CodeBuddy or Providers.WorkBuddy => "启动仅刷新授权并读取模型目录，不发送对话；同一区域默认启用一个账号，打开号池后可启用多个。",
         Providers.Grok => "回调固定监听 127.0.0.1:56121/callback；启动不发送对话，工具会话依赖 30 分钟内存加密思考缓存。",
         Providers.Qingyan => "支持同时启用多个清言账号并发响应；45 秒首包超时保护避免繁忙时积压旧消息。",
         _ => "固定校验 ds-free-api v0.5.1 SHA-256；启动时后端引擎会登录启用账号并发送一条健康检查消息。"

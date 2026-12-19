@@ -12,6 +12,7 @@ namespace EveProxy.Gateway;
 
 public sealed class BuddyClient(HttpClient http, Account account, Action<string, BuddyTokens>? persist = null)
 {
+    public Account Account => account;
     private readonly BuddyProduct product = BuddyProduct.ForProvider(account.Provider);
     private readonly BuddyOAuth oauth = new(http, account.Provider);
     private readonly SemaphoreSlim refreshGate = new(1, 1);
@@ -255,6 +256,13 @@ public sealed class BuddyClient(HttpClient http, Account account, Action<string,
         {
             throw await BuddyHttp.ErrorAsync(product, response, cancellation);
         }
+        if (string.Equals(response.Content.Headers.ContentType?.MediaType, "application/json", StringComparison.OrdinalIgnoreCase))
+        {
+            // Some refusals (6004, 14003, 11140, 11128) arrive as an HTTP 200 JSON envelope instead of a stream.
+            using var envelope = await BuddyHttp.ReadJsonAsync(response, cancellation);
+            int envelopeCode = BuddyHttp.Code(envelope.RootElement);
+            if (envelopeCode != 0) throw BuddyHttp.Failure(product, (int)response.StatusCode, envelopeCode, detail: BuddyErrorDetail.Parse(envelope.RootElement));
+        }
         if (!string.Equals(response.Content.Headers.ContentType?.MediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase))
             throw new UpstreamException(502, product.Name + "未返回预期的对话事件流。");
         using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(cancellation), Encoding.UTF8);
@@ -277,9 +285,15 @@ public sealed class BuddyClient(HttpClient http, Account account, Action<string,
                 JsonObject frame;
                 try { frame = JsonNode.Parse(payload) as JsonObject ?? throw new JsonException(); }
                 catch (JsonException) { throw new UpstreamException(502, "Buddy 返回了无效的对话数据帧。"); }
-                if (frame["code"] is JsonValue gate && gate.TryGetValue<int>(out int gateCode) && gateCode == BuddyHttp.ModelNotInPlan) throw BuddyHttp.PlanRestricted(product);
-                if (frame.ContainsKey("error") || frame["code"] is JsonValue business && business.TryGetValue<int>(out int code) && code != 0)
+                int frameCode = BuddyHttp.FrameCode(frame);
+                if (frameCode == BuddyHttp.ModelNotInPlan) throw BuddyHttp.PlanRestricted(product);
+                if (frame.ContainsKey("error") || frameCode != 0)
+                {
+                    var detail = BuddyErrorDetail.Parse(JsonSerializer.SerializeToElement(frame));
+                    if (detail.Code is BuddyHttp.RateLimited or BuddyHttp.ModelBusy or BuddyHttp.AccountRestricted or BuddyHttp.ChannelRejected)
+                        throw BuddyHttp.Failure(product, 200, detail.Code, detail: detail);
                     throw new UpstreamException(502, product.Name + "对话被上游中止，请检查模型权限、内容或账号额度。");
+                }
                 if (frame["choices"] is JsonArray choices)
                     foreach (var choice in choices.OfType<JsonObject>())
                         if (choice["finish_reason"] is JsonValue value && value.TryGetValue<string>(out var reason) && !string.IsNullOrEmpty(reason)) finished = true;

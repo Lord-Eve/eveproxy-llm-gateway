@@ -694,6 +694,27 @@
                               </StackPanel>
                             </Border>
 
+                            <StackPanel x:Name="BuddyPoolPanel" Visibility="Collapsed">
+                              <Border Style="{StaticResource EpRow}">
+                                <DockPanel>
+                                  <CheckBox x:Name="BuddyPoolBox" AutomationProperties.Name="号池" Style="{StaticResource EpSwitch}" DockPanel.Dock="Right" Checked="BuddyPoolOption_Changed" Unchecked="BuddyPoolOption_Changed" />
+                                  <StackPanel Margin="0,0,12,0">
+                                    <TextBlock Text="号池" Style="{StaticResource EpTextBody}" />
+                                    <TextBlock Text="关闭时每个平台只启用一个账号；开启后可同时启用多个账号，账号冷却时换下一个。账号受限（11140）时停用该号并暂停号池 30 分钟" Style="{StaticResource EpTextNote}" Margin="0,2,0,0" TextWrapping="Wrap" />
+                                  </StackPanel>
+                                </DockPanel>
+                              </Border>
+                              <Border x:Name="BuddyRoundRobinRow" Style="{StaticResource EpRow}" Visibility="Collapsed">
+                                <DockPanel>
+                                  <CheckBox x:Name="BuddyRoundRobinBox" AutomationProperties.Name="轮询" Style="{StaticResource EpSwitch}" DockPanel.Dock="Right" Checked="BuddyPoolOption_Changed" Unchecked="BuddyPoolOption_Changed" />
+                                  <StackPanel Margin="0,0,12,0">
+                                    <TextBlock Text="轮询" Style="{StaticResource EpTextBody}" />
+                                    <TextBlock Text="关闭时一直用同一个账号，直到它进入冷却才换下一个，账号切换少；开启后每个请求轮流换账号" Style="{StaticResource EpTextNote}" Margin="0,2,0,0" TextWrapping="Wrap" />
+                                  </StackPanel>
+                                </DockPanel>
+                              </Border>
+                            </StackPanel>
+
                             <Border x:Name="ModelHintRow" Style="{StaticResource EpFirstRow}">
                               <TextBlock x:Name="ModelHint" Text="模型：deepseek-default（网页端当前默认模式）" FontSize="{StaticResource EpSizeBody}" Foreground="{DynamicResource EpText}" TextWrapping="Wrap" />
                             </Border>

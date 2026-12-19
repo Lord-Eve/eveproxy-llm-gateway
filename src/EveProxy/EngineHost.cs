@@ -38,6 +38,8 @@ internal sealed class EngineHost : IDisposable
     public event Action<string, string>? RefreshTokenChanged;
     public event Action<string, GrokTokens>? GrokTokensChanged;
     public event Action<string, BuddyTokens>? BuddyTokensChanged;
+    // A CodeBuddy / WorkBuddy account the upstream restricted (11140); the window disables it and saves that.
+    public event Action<string>? BuddyAccountRestricted;
 
     public async Task StartAsync(Settings settings)
     {
@@ -119,7 +121,7 @@ internal sealed class EngineHost : IDisposable
     private ILocalGateway CreateGateway(Settings current) => current.Provider switch
     {
         Providers.DeepAi => new DeepAiGateway(current, line => Log?.Invoke(line)),
-        Providers.CodeBuddy or Providers.WorkBuddy => new BuddyGateway(current, (id, tokens) => BuddyTokensChanged?.Invoke(id, tokens), line => Log?.Invoke(line)),
+        Providers.CodeBuddy or Providers.WorkBuddy => new BuddyGateway(current, (id, tokens) => BuddyTokensChanged?.Invoke(id, tokens), line => Log?.Invoke(line), restrict: id => BuddyAccountRestricted?.Invoke(id)),
         Providers.Grok => new GrokGateway(current, (id, tokens) => GrokTokensChanged?.Invoke(id, tokens), line => Log?.Invoke(line)),
         Providers.Qingyan => new QingyanGateway(current, (old, next) => RefreshTokenChanged?.Invoke(old, next), line => Log?.Invoke(line)),
         _ => throw new ArgumentException("不支持的本地网关平台。")
@@ -176,6 +178,9 @@ internal sealed class EngineHost : IDisposable
         using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         return ModelCosts.ParseList(doc.RootElement, provider);
     }
+
+    // Per-account pool state of a running CodeBuddy / WorkBuddy service; null for other channels or when stopped.
+    public BuddyPoolSnapshot? BuddyPool() => gateway is BuddyGateway buddy && IsRunning ? buddy.Snapshot() : null;
 
     public async Task<JsonElement> AdminAsync(string resource)
     {

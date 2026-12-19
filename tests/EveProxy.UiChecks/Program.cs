@@ -792,6 +792,20 @@ internal static class Program
                 "Account cards must show a masked identity and keep the name for the tooltip, over the whole card.");
             Check(AccountDisplay.MaskedIdentity(new Account { Login = "e2e.user@example.test" }) == "e2•••@example.test"
                 && AccountDisplay.CardSubtitle(new Account { Login = "e2e.user@example.test", Enabled = false }) == "独立 device_id · 已停用", "DeepSeek cards must mask the login and name the device_id credential.");
+            // CodeBuddy / WorkBuddy pool rows: 可用 / 冷却到 HH:MM（模型） / 受限需申诉.
+            var restrictedBuddy = new Account { Provider = Providers.WorkBuddy, RefreshToken = "fixture-buddy-restricted-0000", Enabled = false, BuddyRestricted = true };
+            var pooledBuddy = new Account { Provider = Providers.WorkBuddy, RefreshToken = "fixture-buddy-pooled-00000000", Enabled = true };
+            var coolUntil = DateTimeOffset.Now.AddMinutes(20);
+            var cooling = new EveProxy.Gateway.BuddyAccountStatus(pooledBuddy.Id, EveProxy.Gateway.BuddyAccountState.Cooling, [new EveProxy.Gateway.BuddyCooldown("glm-5.3", coolUntil), new EveProxy.Gateway.BuddyCooldown("hy4-preview", coolUntil.AddMinutes(5))]);
+            Check(AccountDisplay.CardSubtitle(restrictedBuddy).EndsWith(" · 受限需申诉", StringComparison.Ordinal) && AccountDisplay.CardSubtitle(pooledBuddy).EndsWith(" · 已启用", StringComparison.Ordinal),
+                "A restricted Buddy account must read 受限需申诉, and a stopped pool account its usual state.");
+            Check(AccountDisplay.PoolStateText(cooling, null) == $"冷却到 {EveProxy.Gateway.BuddyGateway.FormatLocal(coolUntil)}（glm-5.3 等 2 个模型）"
+                && AccountDisplay.PoolStateText(cooling with { State = EveProxy.Gateway.BuddyAccountState.Available, Cooldowns = [] }, null) == "可用"
+                && AccountDisplay.PoolStateText(cooling with { State = EveProxy.Gateway.BuddyAccountState.Available, Cooldowns = [] }, coolUntil).StartsWith("号池暂停到 ", StringComparison.Ordinal),
+                "Pool row states must show 可用, the soonest cooldown with its model, or the pool pause.");
+            AccountDisplay.PoolStates[pooledBuddy.Id] = AccountDisplay.PoolStateText(cooling, null);
+            Check(AccountDisplay.CardSubtitle(pooledBuddy).Contains("冷却到 ", StringComparison.Ordinal), "A running pool account must show its live state on the card.");
+            AccountDisplay.PoolStates.Clear();
             var secretAccounts = new[]
             {
                 new Account { Provider = Providers.DeepSeek, Login = "13800006223", Password = "fixture-secret-password", DeviceId = "fixture-secret-device" },
