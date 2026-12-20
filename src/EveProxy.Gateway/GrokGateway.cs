@@ -71,7 +71,7 @@ public sealed class GrokGateway : ILocalGateway
             if (native) { if (stream) await Flush(); else await OpenAiSse.WriteJsonObjectAsync(context, completed.Response, cancellation.Token); }
             else
             {
-                JsonObject? usage = completed.Response["usage"] is JsonObject u ? new JsonObject { ["prompt_tokens"] = u["input_tokens"]?.GetValue<long>() ?? 0, ["completion_tokens"] = u["output_tokens"]?.GetValue<long>() ?? 0, ["total_tokens"] = u["total_tokens"]?.GetValue<long>() ?? 0 } : null;
+                JsonObject? usage = !stream && completed.Response["usage"] is JsonObject u ? new JsonObject { ["prompt_tokens"] = u["input_tokens"]?.GetValue<long>() ?? 0, ["completion_tokens"] = u["output_tokens"]?.GetValue<long>() ?? 0, ["total_tokens"] = u["total_tokens"]?.GetValue<long>() ?? 0 } : null;
                 if (stream)
                 {
                     StartStream(); string emitted = emittedText.ToString();

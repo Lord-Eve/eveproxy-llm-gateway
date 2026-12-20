@@ -17,17 +17,17 @@ public sealed class GrokOAuth(HttpClient http, int callbackPort = 56121)
     public static string Challenge(string verifier) => LoopbackOAuth.Challenge(verifier);
     private static string Endpoint(JsonElement json, string key) => json.TryGetProperty(key, out var v) && Uri.TryCreate(v.GetString(), UriKind.Absolute, out var u) && u.Scheme == "https" && u.Host == "auth.x.ai" && u.UserInfo.Length == 0 && u.IsDefaultPort ? u.AbsoluteUri : throw new UpstreamException(502, "Grok OAuth 返回了不受信任的认证端点。");
 
-    private async Task<string> DiscoverAsync(CancellationToken ct)
+    private async Task<string> DiscoverAsync(bool needAuthorize, CancellationToken ct)
     {
         using var resp = await http.GetAsync("https://auth.x.ai/.well-known/openid-configuration", ct);
         if (!resp.IsSuccessStatusCode) throw new UpstreamException(502, "无法读取 Grok 官方登录配置，请检查网络。");
         using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
-        tokenEndpoint = Endpoint(doc.RootElement, "token_endpoint"); return Endpoint(doc.RootElement, "authorization_endpoint");
+        tokenEndpoint = Endpoint(doc.RootElement, "token_endpoint"); return needAuthorize ? Endpoint(doc.RootElement, "authorization_endpoint") : "";
     }
 
     public async Task<GrokAuthorization> AuthorizeAsync(CancellationToken ct)
     {
-        string authorize = await DiscoverAsync(ct), state = LoopbackOAuth.Base64Url(RandomNumberGenerator.GetBytes(32)), verifier = LoopbackOAuth.Base64Url(RandomNumberGenerator.GetBytes(32));
+        string authorize = await DiscoverAsync(true, ct), state = LoopbackOAuth.Base64Url(RandomNumberGenerator.GetBytes(32)), verifier = LoopbackOAuth.Base64Url(RandomNumberGenerator.GetBytes(32));
         var p = new Dictionary<string, string> { ["response_type"] = "code", ["client_id"] = ClientId, ["redirect_uri"] = Redirect, ["scope"] = "openid profile email offline_access grok-cli:access api:access", ["state"] = state, ["nonce"] = LoopbackOAuth.Base64Url(RandomNumberGenerator.GetBytes(16)), ["code_challenge"] = Challenge(verifier), ["code_challenge_method"] = "S256" };
         return new(new Uri(authorize + "?" + string.Join('&', p.Select(x => Uri.EscapeDataString(x.Key) + "=" + Uri.EscapeDataString(x.Value)))), state, verifier);
     }
@@ -37,7 +37,7 @@ public sealed class GrokOAuth(HttpClient http, int callbackPort = 56121)
 
     private async Task<GrokTokens> PostAsync(Dictionary<string, string> values, string oldRefresh, CancellationToken ct)
     {
-        if (tokenEndpoint == null) await DiscoverAsync(ct);
+        if (tokenEndpoint == null) await DiscoverAsync(false, ct);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct); timeout.CancelAfter(TimeSpan.FromSeconds(30));
         using var content = new FormUrlEncodedContent(values); using var resp = await http.PostAsync(tokenEndpoint, content, timeout.Token);
         if (!resp.IsSuccessStatusCode) { int c = (int)resp.StatusCode; throw new UpstreamException(c is 400 or 401 or 403 ? 401 : c == 429 ? 429 : 502, c is 400 or 401 or 403 ? "Grok 授权已失效或被拒绝，请重新登录。" : c == 429 ? "Grok 登录刷新受到限流，请稍后重试。" : "Grok 登录服务暂时不可用，请稍后重试。"); }

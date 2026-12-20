@@ -879,6 +879,93 @@ Check(fp1.Length == 64 && fp1 == fp2 && fp1.All(c => c is >= '0' and <= '9' or >
     foreach (var r in queuedDone) r.Dispose();
 }
 
+// 10. PR #30 review regressions: DeepAiProduct with-expression, equal request/queue timeout reset, UTF-8 BOM, reasoning field order, invalid UTF-8 SSE.
+{
+    var p1 = new DeepAiProduct("https://a-deepai.invalid");
+    var p2 = p1 with { Endpoint = "https://b-deepai.invalid/" };
+    Check(p2.NormalizedEndpoint == "https://b-deepai.invalid" && p2.Host == "b-deepai.invalid"
+        && p2.ModelUrl("/chat/completions") == new Uri("https://b-deepai.invalid/deepai_code/chat/completions")
+        && p2.ModelUrl("/responses") == new Uri("https://b-deepai.invalid/deepai_code/responses")
+        && p2 == new DeepAiProduct("https://b-deepai.invalid/"),
+        "DeepAiProduct with { Endpoint = ... } must refresh NormalizedEndpoint, Host, and cached URIs while preserving record equality.");
+    RejectArg(() => _ = p1 with { Endpoint = "not-a-uri" }, "DeepAiProduct with invalid Endpoint must throw ArgumentException.");
+
+    int eqPort = FreePort();
+    var eqSettings = new Settings { Provider = Providers.DeepAi, Port = eqPort, HourlyQuota = 50, Accounts = [new Account { Provider = Providers.DeepAi, Name = "EqTimeout", AccessToken = "fixture-deepai-key-0123456789" }] };
+    var eqEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    int eqCalls = 0;
+    var eqHandler = new StubHandler(async (req, ct) =>
+    {
+        if (req.RequestUri!.AbsolutePath == "/deepai_code/models")
+            return JsonResponse(HttpStatusCode.OK, """{"models":[{"id":"glm-5.3-flash","name":"GLM"}]}""");
+        Interlocked.Increment(ref eqCalls); eqEntered.TrySetResult();
+        await Task.Delay(550, ct);
+        return SseResponse("""{"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}""", "[DONE]");
+    });
+    await using (var eqGateway = new DeepAiGateway(eqSettings, handler: eqHandler, product: new DeepAiProduct("https://deepai-fixture.invalid"), machineFingerprint: fp1, requestTimeout: TimeSpan.FromMilliseconds(900), queueTimeout: TimeSpan.FromMilliseconds(900)))
+    {
+        await eqGateway.StartAsync();
+        using var eqApi = new HttpClient(new HttpClientHandler { UseProxy = false }) { BaseAddress = new Uri($"http://127.0.0.1:{eqPort}"), Timeout = TimeSpan.FromSeconds(10) };
+        eqApi.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", eqSettings.ApiKey);
+        Task<HttpResponseMessage> PostEq() => eqApi.PostAsync("/v1/chat/completions", new StringContent("""{"model":"glm-5.3-flash","messages":[{"role":"user","content":"eq"}]}""", Encoding.UTF8, "application/json"));
+        var first = PostEq(); await eqEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var second = PostEq();
+        using var r1 = await first; using var r2 = await second;
+        Check(r1.IsSuccessStatusCode && r2.IsSuccessStatusCode && eqCalls == 2,
+            "When DeepAiGateway requestTimeout equals queueTimeout, dequeue must still grant a full execution window.");
+    }
+
+    int edgePort = FreePort();
+    var edgeSettings = new Settings { Provider = Providers.DeepAi, Port = edgePort, HourlyQuota = 50, Accounts = [new Account { Provider = Providers.DeepAi, Name = "Edge", AccessToken = "fixture-deepai-key-0123456789" }] };
+    string edgeMode = "reasoning-null";
+    var edgeHandler = new StubHandler((req, _) =>
+    {
+        if (req.RequestUri!.AbsolutePath == "/deepai_code/models")
+            return Task.FromResult(JsonResponse(HttpStatusCode.OK, """{"models":[{"id":"glm-5.3-flash","name":"GLM"}]}"""));
+        if (edgeMode == "reasoning-null")
+            return Task.FromResult(SseResponse("""{"choices":[{"index":0,"delta":{"reasoning":"think-only","reasoning_content":null,"content":"ok"},"finish_reason":"stop"}]}""", "[DONE]"));
+        if (edgeMode == "reasoning-preferred")
+            return Task.FromResult(SseResponse("""{"choices":[{"index":0,"delta":{"reasoning_content":"preferred","reasoning":{"nested":1},"content":"ok"},"finish_reason":"stop"}]}""", "[DONE]"));
+        if (edgeMode == "reasoning-bad-only")
+            return Task.FromResult(SseResponse("""{"choices":[{"index":0,"delta":{"reasoning":{"nested":1},"content":"ok"},"finish_reason":"stop"}]}""", "[DONE]"));
+        byte[] raw = [.. Encoding.UTF8.GetBytes("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi"), 0xFF, 0xFE, .. Encoding.UTF8.GetBytes("\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")];
+        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(raw) { Headers = { ContentType = new MediaTypeHeaderValue("text/event-stream") } } });
+    });
+    await using var edgeGateway = new DeepAiGateway(edgeSettings, handler: edgeHandler, product: new DeepAiProduct("https://deepai-fixture.invalid"), machineFingerprint: fp1);
+    await edgeGateway.StartAsync();
+    using var edgeApi = new HttpClient(new HttpClientHandler { UseProxy = false }) { BaseAddress = new Uri($"http://127.0.0.1:{edgePort}"), Timeout = TimeSpan.FromSeconds(10) };
+    edgeApi.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", edgeSettings.ApiKey);
+    const string chatPayload = """{"model":"glm-5.3-flash","messages":[{"role":"user","content":"edge"}],"stream":false}""";
+    // UTF-8 BOM + trailing reasoning_content:null must preserve bare reasoning.
+    using (var bomContent = new ByteArrayContent([0xEF, 0xBB, 0xBF, .. Encoding.UTF8.GetBytes(chatPayload)]))
+    {
+        bomContent.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
+        using var resp = await edgeApi.PostAsync("/v1/chat/completions", bomContent);
+        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+        var msg = doc.RootElement.GetProperty("choices")[0].GetProperty("message");
+        Check(resp.IsSuccessStatusCode && msg.GetProperty("reasoning_content").GetString() == "think-only" && msg.GetProperty("content").GetString() == "ok",
+            "UTF-8 BOM body must succeed and trailing reasoning_content:null must not erase prior bare reasoning.");
+    }
+    edgeMode = "reasoning-preferred";
+    using (var resp = await edgeApi.PostAsync("/v1/chat/completions", new StringContent(chatPayload, Encoding.UTF8, "application/json")))
+    {
+        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+        Check(resp.IsSuccessStatusCode && doc.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("reasoning_content").GetString() == "preferred",
+            "Non-string bare reasoning must be ignored when reasoning_content is present.");
+    }
+    edgeMode = "reasoning-bad-only";
+    using (var resp = await edgeApi.PostAsync("/v1/chat/completions", new StringContent(chatPayload, Encoding.UTF8, "application/json")))
+        Check(resp.StatusCode == HttpStatusCode.BadGateway, "Non-string bare reasoning without reasoning_content must fail with 502.");
+    edgeMode = "invalid-utf8";
+    using (var resp = await edgeApi.PostAsync("/v1/chat/completions", new StringContent(chatPayload, Encoding.UTF8, "application/json")))
+    {
+        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+        string content = doc.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString() ?? "";
+        Check(resp.IsSuccessStatusCode && content.StartsWith("hi", StringComparison.Ordinal) && content.Contains('\uFFFD'),
+            "Invalid UTF-8 bytes in DeepAI SSE must be replaced with U+FFFD instead of failing.");
+    }
+}
+
 Console.WriteLine($"PASS: {checks} DeepAI Code OAuth, protocol, and gateway checks (mock HTTP only; no real account or credits)");
 
 static byte[] BuildRawSmbios(byte major, byte minor, byte[] uuid16)

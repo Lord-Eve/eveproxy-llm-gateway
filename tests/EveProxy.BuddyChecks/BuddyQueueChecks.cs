@@ -29,6 +29,22 @@ internal static class BuddyQueueChecks
                 "Queue wait must not turn a valid second completion into an upstream timeout.");
         }
 
+        // Equal requestTimeout and queueTimeout must still reset the timeout after dequeue.
+        settings = Fixture();
+        handler = new DelayedBuddy(TimeSpan.FromMilliseconds(550));
+        await using (var gateway = new BuddyGateway(settings, handler: handler, requestTimeout: TimeSpan.FromMilliseconds(900), queueTimeout: TimeSpan.FromMilliseconds(900)))
+        {
+            await gateway.StartAsync();
+            using var api = Api(settings);
+            var first = SendAsync(api);
+            await handler.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var second = SendAsync(api);
+            using var firstResponse = await first;
+            using var secondResponse = await second;
+            Check(firstResponse.IsSuccessStatusCode && secondResponse.IsSuccessStatusCode && handler.Calls == 2,
+                "When requestTimeout equals queueTimeout, dequeue must still grant a full upstream execution window.");
+        }
+
         settings = Fixture();
         handler = new DelayedBuddy(Timeout.InfiniteTimeSpan);
         await using (var gateway = new BuddyGateway(settings, handler: handler, requestTimeout: TimeSpan.FromSeconds(5), queueTimeout: TimeSpan.FromMilliseconds(150)))

@@ -25,7 +25,8 @@ internal static class OpenAiSse
     public static void WriteRoleChunk(IBufferWriter<byte> o, ReadOnlySpan<byte> prefix) { o.Write(prefix); o.Write("\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":null}]}\n\n"u8); }
     public static void WriteFinishChunk(IBufferWriter<byte> o, ReadOnlySpan<byte> prefix, string finish) { o.Write(prefix); o.Write("},\"finish_reason\":"u8); using (var w = new Utf8JsonWriter(o)) w.WriteStringValue(finish); o.Write("}]}\n\n"u8); }
     public static void WriteFrame(IBufferWriter<byte> o, JsonObject frame, string? eventName = null) { if (eventName != null) { o.Write("event: "u8); Encoding.UTF8.GetBytes(eventName, o); o.Write("\n"u8); } o.Write("data: "u8); using (var w = new Utf8JsonWriter(o, UpstreamWriter)) frame.WriteTo(w); o.Write("\n\n"u8); }
-    public static void WriteRawFrame(IBufferWriter<byte> o, ReadOnlySpan<byte> json) { o.Write("data: "u8); o.Write(json); o.Write("\n\n"u8); }
+    public static bool IsSseStarted(HttpContext ctx) => ctx.Response.HasStarted || ctx.Response.ContentType?.StartsWith("text/event-stream", StringComparison.OrdinalIgnoreCase) == true;
+    public static void WriteRawFrame(IBufferWriter<byte> o, ReadOnlySpan<byte> json) { if (json.IndexOf((byte)'\n') < 0) { o.Write("data: "u8); o.Write(json); o.Write("\n\n"u8); return; } while (true) { o.Write("data: "u8); int nl = json.IndexOf((byte)'\n'); if (nl < 0) { o.Write(json); o.Write("\n\n"u8); return; } o.Write(json[..nl]); o.Write("\n"u8); json = json[(nl + 1)..]; } }
     public static async ValueTask FlushAsync(HttpContext ctx, CancellationToken ct) => await ctx.Response.BodyWriter.FlushAsync(ct);
     public static bool RequestsStreamUsage(JsonObject input) => input["stream_options"] is JsonObject o && o["include_usage"] is JsonValue v && v.TryGetValue<bool>(out bool b) && b;
 
@@ -42,7 +43,7 @@ internal static class OpenAiSse
 
     public static async Task WriteErrorAsync(HttpContext ctx, int status, string errorType, string message, CancellationToken ct)
     {
-        var o = ctx.Response.BodyWriter; bool sse = ctx.Response.HasStarted;
+        var o = ctx.Response.BodyWriter; bool sse = IsSseStarted(ctx);
         if (sse) o.Write("data: "u8); else { ctx.Response.StatusCode = status; ctx.Response.ContentType = "application/json; charset=utf-8"; }
         using (var w = new Utf8JsonWriter(o, UpstreamWriter)) { w.WriteStartObject(); w.WriteStartObject("error"); w.WriteString("message", message); w.WriteString("type", errorType); w.WriteNumber("code", status); w.WriteEndObject(); w.WriteEndObject(); }
         if (sse) o.Write("\n\n"u8); await o.FlushAsync(ct);

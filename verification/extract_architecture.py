@@ -628,6 +628,8 @@ def fix_guards() -> dict:
     grok_handle = squash(member_body(grok, r"\bTask HandleAsync\(HttpContext context\)", "GrokGateway.HandleAsync"))
     grok_start = squash(member_body(grok, r"\bTask StartAsync\(", "GrokGateway.StartAsync"))
     qy_check = squash(member_body(qy, r"\bTask CheckAsync\(", "QingyanClient.CheckAsync"))
+    buddy_open = squash(member_body(buddy_client, r"\bTask<HttpResponseMessage> OpenStreamAsync\(", "BuddyClient.OpenStreamAsync"))
+    buddy_stream = squash(member_body(buddy_client, r"\bTask StreamIntoAsync\(", "BuddyClient.StreamIntoAsync"))
     buddy_events = squash(member_body(buddy_client, r"\bIAsyncEnumerable<JsonObject> EventsAsync\(", "BuddyClient.EventsAsync"))
     buddy_handle = squash(member_body(buddy_gw, r"\bTask HandleAsync\(HttpContext context\)", "BuddyGateway.HandleAsync"))
     buddy_take = squash(member_body(buddy_gw, r"\bSlot Take\(", "BuddyGateway.Take"))
@@ -640,8 +642,10 @@ def fix_guards() -> dict:
         "grokStartDisposesOnFailure": "catch { await DisposeAsync(); throw; }" in grok_start,
         "qingyanRetriesUnsavedRotation": unsaved_idx >= 0 and access_idx >= 0 and unsaved_idx < access_idx,
         "buddyEnvelopeUsesErrorDetail": (
-            "var detail = BuddyErrorDetail.Parse(envelope.RootElement);" in buddy_events
-            and "if (detail.Code != 0) throw BuddyHttp.Failure(" in buddy_events
+            "var detail = BuddyErrorDetail.Parse(envelope.RootElement);" in buddy_open
+            and "if (detail.Code != 0) throw BuddyHttp.Failure(" in buddy_open
+            and "await OpenStreamAsync(" in buddy_stream
+            and "await OpenStreamAsync(" in buddy_events
         ),
         "buddyPoolTracksTriedSlots": (
             "HashSet<Slot>? tried = null;" in buddy_handle

@@ -362,6 +362,33 @@ await using (var gateway = new BuddyGateway(canceledSettings, handler: waitingHa
     var reuse = new TcpListener(IPAddress.Loopback, canceledSettings.Port); reuse.Start(); reuse.Stop();
     Check(watch.Elapsed < TimeSpan.FromSeconds(6), "Stopping must cancel upstream work and release the local port.");
 }
+// PR #30 review regressions: BuddyProduct with-expression, UTF-8 BOM body, and streaming error before first flush.
+{
+    var customProduct = BuddyProduct.ForProvider(Providers.CodeBuddy) with { Endpoint = "https://alt-buddy.invalid" };
+    Check(customProduct.Host == "alt-buddy.invalid", "BuddyProduct with { Endpoint = ... } must update Host.");
+    var edgeSettings = Fixture(Providers.CodeBuddy);
+    var edgeHandler = new FakeBuddy(Providers.CodeBuddy) { Mode = "text" };
+    await using var edgeGateway = new BuddyGateway(edgeSettings, handler: edgeHandler);
+    await edgeGateway.StartAsync();
+    using var edgeApi = Api(edgeSettings);
+    byte[] bomBody = [0xEF, 0xBB, 0xBF, .. Encoding.UTF8.GetBytes(Request().ToJsonString())];
+    using (var bomContent = new ByteArrayContent(bomBody))
+    {
+        bomContent.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
+        using var bomResp = await edgeApi.PostAsync("chat/completions", bomContent);
+        Check(bomResp.IsSuccessStatusCode, $"UTF-8 BOM JSON request body must succeed on BuddyGateway (got {(int)bomResp.StatusCode}).");
+    }
+    edgeHandler.Mode = "delta-then-error";
+    using (var errResp = await Send(edgeApi, Request(true)))
+    {
+        string body = await errResp.Content.ReadAsStringAsync();
+        string[] lines = body.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Check(errResp.StatusCode == HttpStatusCode.OK && errResp.Content.Headers.ContentType?.MediaType == "text/event-stream" && !errResp.Headers.Contains("Retry-After"),
+            $"A streaming error after buffered deltas must stay 200 text/event-stream without Retry-After (got {(int)errResp.StatusCode}, ct={errResp.Content.Headers.ContentType?.MediaType}).");
+        Check(lines.Length >= 3 && lines.All(l => l.StartsWith("data: ", StringComparison.Ordinal)) && lines.Last().Contains("\"error\"", StringComparison.Ordinal) && !body.Contains("[DONE]", StringComparison.Ordinal),
+            "Every line of an errored SSE stream must remain properly framed with data: and end with an SSE error event.");
+    }
+}
 Console.WriteLine($"PASS: {checks} Buddy auth, protocol, local API and mock tool round-trip checks (no real login or model calls)");
 
 static class JsonTestExtensions
@@ -403,6 +430,7 @@ sealed class FakeBuddy(string provider) : HttpMessageHandler
         if (Mode == "rate") return Json(new { code = 11135, message = "private upstream error fixture-buddy-access must not be reflected" }, HttpStatusCode.TooManyRequests);
         if (Mode == "plan-http") return Json(new { code = 11158, msg = "model [gemini] is not allowed for user type [personal_free_user]" }, HttpStatusCode.BadRequest);
         if (Mode == "plan-sse") return new(HttpStatusCode.OK) { Content = new StringContent("data: {\"code\":11158,\"msg\":\"model [gemini] is not allowed for user type [personal_free_user]\"}\n\n", Encoding.UTF8, "text/event-stream") };
+        if (Mode == "delta-then-error") return new(HttpStatusCode.OK) { Content = new StringContent("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"半截\"},\"finish_reason\":null}]}\n\ndata: {\"code\":6004,\"msg\":\"rate limited\",\"retry_after\":30}\n\n", Encoding.UTF8, "text/event-stream") };
         if (Mode is "long-stream" or "oversized-line")
         {
             string pad = new('x', Mode == "long-stream" ? 1024 * 1024 : 4 * 1024 * 1024);

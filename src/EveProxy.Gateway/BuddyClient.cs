@@ -106,19 +106,27 @@ public sealed class BuddyClient
 
     private void CheckFrame(JsonElement root) { int fc = BuddyHttp.FrameCode(root); if (fc == BuddyHttp.ModelNotInPlan) throw BuddyHttp.PlanRestricted(product); if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("error", out _) || fc != 0) { var d = BuddyErrorDetail.Parse(root); if (d.Code is BuddyHttp.RateLimited or BuddyHttp.ModelBusy or BuddyHttp.AccountRestricted or BuddyHttp.ChannelRejected) throw BuddyHttp.Failure(product, 200, d.Code, detail: d); throw new UpstreamException(502, product.Name + "对话被上游中止，请检查模型权限、内容或账号额度。"); } }
 
+    private async Task<HttpResponseMessage> OpenStreamAsync(JsonObject request, int sizeHint, CancellationToken ct)
+    {
+        var response = await OpenChatAsync(request, sizeHint, ct);
+        try
+        {
+            if (string.Equals(response.Content.Headers.ContentType?.MediaType, "application/json", StringComparison.OrdinalIgnoreCase)) { using var envelope = await BuddyHttp.ReadJsonAsync(response, ct); var detail = BuddyErrorDetail.Parse(envelope.RootElement); if (detail.Code != 0) throw BuddyHttp.Failure(product, (int)response.StatusCode, detail.Code, detail: detail); }
+            if (!string.Equals(response.Content.Headers.ContentType?.MediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase)) throw new UpstreamException(502, product.Name + "未返回预期的对话事件流。");
+            return response;
+        }
+        catch { response.Dispose(); throw; }
+    }
+
     public async IAsyncEnumerable<JsonObject> EventsAsync(JsonObject request, [EnumeratorCancellation] CancellationToken cancellation)
     {
-        using var response = await OpenChatAsync(request, 512, cancellation);
-        if (string.Equals(response.Content.Headers.ContentType?.MediaType, "application/json", StringComparison.OrdinalIgnoreCase)) { using var envelope = await BuddyHttp.ReadJsonAsync(response, cancellation); var detail = BuddyErrorDetail.Parse(envelope.RootElement); if (detail.Code != 0) throw BuddyHttp.Failure(product, (int)response.StatusCode, detail.Code, detail: detail); }
-        if (!string.Equals(response.Content.Headers.ContentType?.MediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase)) throw new UpstreamException(502, product.Name + "未返回预期的对话事件流。");
+        using var response = await OpenStreamAsync(request, 512, cancellation);
         await foreach (var f in GatewaySse.ReadChatObjectsAsync(response, "Buddy", product.Name, CheckFrame, cancellation)) yield return f;
     }
 
     internal async Task StreamIntoAsync(JsonObject request, int sizeHint, OpenAiStreamResult result, Action<string, string> onDelta, Func<ValueTask>? flush, CancellationToken ct)
     {
-        using var resp = await OpenChatAsync(request, sizeHint, ct);
-        if (string.Equals(resp.Content.Headers.ContentType?.MediaType, "application/json", StringComparison.OrdinalIgnoreCase)) { using var env = await BuddyHttp.ReadJsonAsync(resp, ct); var d = BuddyErrorDetail.Parse(env.RootElement); if (d.Code != 0) throw BuddyHttp.Failure(product, (int)resp.StatusCode, d.Code, detail: d); }
-        if (!string.Equals(resp.Content.Headers.ContentType?.MediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase)) throw new UpstreamException(502, product.Name + "未返回预期的对话事件流。");
+        using var resp = await OpenStreamAsync(request, sizeHint, ct);
         await GatewaySse.PumpChatAsync(resp, "Buddy", product.Name, true, CheckFrame, result, onDelta, flush, ct);
     }
 }

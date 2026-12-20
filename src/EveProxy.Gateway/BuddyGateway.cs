@@ -70,7 +70,7 @@ public sealed class BuddyGateway : ILocalGateway
             bool stream = OpenAiProtocol.Streaming(input), includeUsage = OpenAiSse.RequestsStreamUsage(input);
             var request = responses ? BuddyProtocol.Responses(input, models) : BuddyProtocol.Chat(input, models);
             await gate.WaitAsync(cancellation.Token); acquired = true; Interlocked.Decrement(ref waiting); queued = false;
-            cancellation.Token.ThrowIfCancellationRequested(); if (requestTimeout != queueTimeout) cancellation.CancelAfter(requestTimeout);
+            cancellation.Token.ThrowIfCancellationRequested(); cancellation.CancelAfter(requestTimeout);
             string model = request["model"]!.ToString(); var bridge = new SseBridge(context, stream, responses, model, cancellation.Token);
             Slot? pinned = null; bool waitedBusy = false; HashSet<Slot>? tried = null;
             while (true)
@@ -97,7 +97,7 @@ public sealed class BuddyGateway : ILocalGateway
             if (current != null) lock (poolLock) { if (ex is UpstreamException { Status: 401 } and not BuddyUpstreamException) current.Invalid = true; current.State = ex is OperationCanceledException or BuddyUpstreamException or PoolRefusal ? 0 : 2; }
             if (context.RequestAborted.IsCancellationRequested || lifetime.IsCancellationRequested) return;
             var retryAt = ex switch { PoolRefusal p => p.RetryAt, BuddyUpstreamException u => u.ResetAt ?? (u.RetryAfter is { } a ? clock() + a : null), _ => null };
-            if (retryAt is { } at && !context.Response.HasStarted) context.Response.Headers.RetryAfter = Math.Max(1, (long)Math.Ceiling((at - clock()).TotalSeconds)).ToString(CultureInfo.InvariantCulture);
+            if (retryAt is { } at && !OpenAiSse.IsSseStarted(context)) context.Response.Headers.RetryAfter = Math.Max(1, (long)Math.Ceiling((at - clock()).TotalSeconds)).ToString(CultureInfo.InvariantCulture);
             string message = ex switch { UpstreamException => LogRedactor.Redact(ex.Message, settings, ""), _ => GatewayHost.ErrorMessage(ex, "Buddy", acquired) };
             if (counted) log?.Invoke(message);
             await GatewayHost.WriteSafeErrorAsync(context, "buddy_error", GatewayHost.MapStatus(ex), message);

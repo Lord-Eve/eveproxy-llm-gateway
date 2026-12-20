@@ -97,7 +97,7 @@ internal static class OpenAiProtocol
         return ParseObject(new ReadOnlySequence<byte>(buf.WrittenMemory));
     }
 
-    private static JsonObject ParseObject(ReadOnlySequence<byte> seq) { var r = new Utf8JsonReader(seq); var node = JsonNode.Parse(ref r); if (r.Read()) throw new JsonException(); return node as JsonObject ?? throw new ArgumentException("请求应为 JSON 对象。"); }
+    private static JsonObject ParseObject(ReadOnlySequence<byte> seq) { if (seq.Length >= 3) { Span<byte> b = stackalloc byte[3]; seq.Slice(0, 3).CopyTo(b); if (b.SequenceEqual("\uFEFF"u8)) seq = seq.Slice(3); } var r = new Utf8JsonReader(seq); var node = JsonNode.Parse(ref r); if (r.Read()) throw new JsonException(); return node as JsonObject ?? throw new ArgumentException("请求应为 JSON 对象。"); }
 
     public static string ExtractText(JsonNode? value, params string[] types)
     {
@@ -306,14 +306,16 @@ internal sealed class OpenAiStreamResult(string provider, bool acceptBareReasoni
                         else if (r.ValueTextEquals("delta"u8))
                         {
                             if (!r.Read() || r.TokenType != JsonTokenType.StartObject) throw new JsonException(); sawDelta = true;
+                            string rc = "", rb = ""; bool badBare = false;
                             while (r.Read() && r.TokenType != JsonTokenType.EndObject)
                             {
                                 if (r.ValueTextEquals("content"u8)) dt = ReadStr(ref r);
-                                else if (r.ValueTextEquals("reasoning_content"u8)) dr = ReadStr(ref r);
-                                else if (acceptBareReasoning && r.ValueTextEquals("reasoning"u8)) { string s = ReadStr(ref r); if (dr.Length == 0) dr = s; }
+                                else if (r.ValueTextEquals("reasoning_content"u8)) rc = ReadStr(ref r);
+                                else if (acceptBareReasoning && r.ValueTextEquals("reasoning"u8)) { if (!r.Read()) throw new JsonException(); if (r.TokenType == JsonTokenType.String) rb = r.GetString()!; else if (r.TokenType != JsonTokenType.Null) { r.Skip(); badBare = true; } }
                                 else if (r.ValueTextEquals("tool_calls"u8)) { if (!r.Read()) throw new JsonException(); if (r.TokenType == JsonTokenType.Null) continue; if (r.TokenType != JsonTokenType.StartArray) throw new JsonException(); hasTools = true; AddCalls(JsonNode.Parse(ref r) as JsonArray ?? throw new JsonException()); }
                                 else Skip(ref r);
                             }
+                            if (rc.Length == 0 && badBare) throw new JsonException(); dr = rc.Length > 0 ? rc : rb;
                         }
                         else Skip(ref r);
                     }

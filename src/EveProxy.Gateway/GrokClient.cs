@@ -3,7 +3,8 @@ namespace EveProxy.Gateway;
 public sealed class GrokClient
 {
     private static readonly Uri ResponsesUri = new("https://cli-chat-proxy.grok.com/v1/responses");
-    private static readonly string CachedClientVersion = ReadClientVersion();
+    private static readonly string VersionFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".grok", "version.json");
+    private static Tuple<DateTime, string>? versionCache;
     private static readonly string[] SafeCodes = ["invalid_argument", "invalid_request", "invalid_request_error", "invalid_value", "unsupported_parameter", "unsupported_value", "model_not_found", "bad_request", "validation_error"];
     private static readonly string[] SafeParams = ["model", "reasoning", "reasoning.effort", "reasoning.summary", "input", "instructions", "tools", "tool_choice", "include", "store", "stream", "max_output_tokens", "text", "text.format", "temperature", "top_p"];
     private readonly HttpClient http; private readonly Account account; private readonly TokenGate<GrokTokens> tokens;
@@ -19,9 +20,16 @@ public sealed class GrokClient
 
     private static string ReadClientVersion()
     {
-        try { string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".grok", "version.json"); if (File.Exists(path)) { using var j = JsonDocument.Parse(File.ReadAllText(path)); var r = j.RootElement; string? v = r.TryGetProperty("stable_version", out var s) ? s.GetString() : r.TryGetProperty("version", out var vr) ? vr.GetString() : null; if (Version.TryParse(v, out var parsed) && parsed >= new Version(1, 0, 13)) return parsed.ToString(); } }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException) { }
-        return "1.0.62";
+        try
+        {
+            var mtime = File.GetLastWriteTimeUtc(VersionFile); if (mtime.Year <= 1601) return "1.0.62";
+            if (versionCache is { Item1: var t, Item2: var cached } && t == mtime) return cached;
+            using var j = JsonDocument.Parse(File.ReadAllText(VersionFile)); var r = j.RootElement;
+            string? v = r.TryGetProperty("stable_version", out var s) ? s.GetString() : r.TryGetProperty("version", out var vr) ? vr.GetString() : null;
+            string ver = Version.TryParse(v, out var parsed) && parsed >= new Version(1, 0, 13) ? parsed.ToString() : "1.0.62";
+            versionCache = Tuple.Create(mtime, ver); return ver;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException) { return "1.0.62"; }
     }
 
     private async Task<HttpResponseMessage> OpenAsync(JsonObject body, CancellationToken ct)
@@ -33,7 +41,7 @@ public sealed class GrokClient
             using var request = new HttpRequestMessage(HttpMethod.Post, ResponsesUri) { Content = JsonBody(payload) };
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", account.AccessToken); request.Headers.Accept.Add(SseAccept);
             request.Headers.Add("x-grok-client-identifier", "deepseek-desktop");
-            request.Headers.TryAddWithoutValidation("x-grok-client-version", CachedClientVersion);
+            request.Headers.TryAddWithoutValidation("x-grok-client-version", ReadClientVersion());
             request.Headers.TryAddWithoutValidation("x-xai-token-auth", "xai-grok-cli"); request.Headers.TryAddWithoutValidation("x-authenticateresponse", "authenticate-response");
             request.Headers.TryAddWithoutValidation("x-grok-client-mode", "interactive"); request.Headers.TryAddWithoutValidation("x-grok-model-override", model);
             var resp = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
@@ -83,7 +91,7 @@ public sealed class GrokClient
             }
             return type is "response.output_text.delta" or "response.reasoning_summary_text.delta" or "response.reasoning_text.delta";
         }
-        catch (JsonException) { return false; }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException) { return false; }
     }
 
     internal async Task StreamRawAsync(JsonObject request, Action<ReadOnlyMemory<byte>, string?, string?, JsonObject?> onFrame, Func<ValueTask>? flush, CancellationToken ct)

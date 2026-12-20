@@ -56,10 +56,10 @@ public sealed class QingyanGateway : ILocalGateway
                 var queued = Stopwatch.StartNew();
                 while (selected == null)
                 {
-                    bool available = false; var waitSignal = Volatile.Read(ref slotReleased).Task; await gate.WaitAsync(cancellation.Token);
+                    bool available = false; DateTimeOffset? nextQuota = null; var waitSignal = Volatile.Read(ref slotReleased).Task; await gate.WaitAsync(cancellation.Token);
                     try
                     {
-                        bool Usable(Slot s) { while (s.Requests.TryPeek(out var t) && t <= DateTimeOffset.UtcNow.AddHours(-1)) s.Requests.Dequeue(); return Volatile.Read(ref s.State) != 3 && s.Requests.Count < settings.HourlyQuota; }
+                        bool Usable(Slot s) { var now = DateTimeOffset.UtcNow; while (s.Requests.TryPeek(out var t) && t <= now.AddHours(-1)) s.Requests.Dequeue(); if (Volatile.Read(ref s.State) == 3) return false; if (s.Requests.Count < settings.HourlyQuota) return true; if (s.Requests.TryPeek(out var o)) { var f = o.AddHours(1); if (nextQuota == null || f < nextQuota) nextQuota = f; } return false; }
                         if (resume != null && !Usable(resume.Slot)) { _ = resume.Slot.Client.DeleteAsync(resume.Conversation); resume = null; }
                         if (resume != null) { available = true; if (resume.Slot.Gate.Wait(0)) selected = resume.Slot; }
                         else for (int i = 0; i < slots.Count && selected == null; i++) { var s = slots[(cursor + i) % slots.Count]; if (!Usable(s)) continue; available = true; if (s.Gate.Wait(0)) { selected = s; cursor = (cursor + i + 1) % slots.Count; } }
@@ -67,7 +67,7 @@ public sealed class QingyanGateway : ILocalGateway
                     }
                     finally { gate.Release(); }
                     if (!available) { await OpenAiSse.WriteErrorAsync(context, slots.All(s => Volatile.Read(ref s.State) == 3) ? 503 : 429, "qingyan_error", "清言账号不可用或已达到本机每小时请求上限。", cancellation.Token); return; }
-                    if (selected == null) { var rem = QueueTimeout - queued.Elapsed; if (rem <= TimeSpan.Zero) { if (resume != null) { _ = resume.Slot.Client.DeleteAsync(resume.Conversation); resume = null; } log?.Invoke($"清言账号正忙，一条请求排队超过 {QueueTimeout.TotalSeconds:0} 秒，已放弃。"); await OpenAiSse.WriteErrorAsync(context, 503, "qingyan_error", $"清言账号正忙，排队超过 {QueueTimeout.TotalSeconds:0} 秒，已放弃本条请求，避免之后回复过时的消息。", cancellation.Token); return; } try { await waitSignal.WaitAsync(rem, cancellation.Token); } catch (TimeoutException) { } }
+                    if (selected == null) { var rem = QueueTimeout - queued.Elapsed; if (rem <= TimeSpan.Zero) { if (resume != null) { _ = resume.Slot.Client.DeleteAsync(resume.Conversation); resume = null; } log?.Invoke($"清言账号正忙，一条请求排队超过 {QueueTimeout.TotalSeconds:0} 秒，已放弃。"); await OpenAiSse.WriteErrorAsync(context, 503, "qingyan_error", $"清言账号正忙，排队超过 {QueueTimeout.TotalSeconds:0} 秒，已放弃本条请求，避免之后回复过时的消息。", cancellation.Token); return; } var wait = rem; if (nextQuota is { } q) { var qd = q - DateTimeOffset.UtcNow; wait = qd <= TimeSpan.Zero ? TimeSpan.FromMilliseconds(5) : qd < wait ? qd : wait; } try { await waitSignal.WaitAsync(wait, cancellation.Token); } catch (TimeoutException) { } }
                 }
                 acquired = true;
             }

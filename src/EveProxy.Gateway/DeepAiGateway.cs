@@ -62,7 +62,7 @@ public sealed class DeepAiGateway : ILocalGateway
             var request = nativeResponses ? DeepAiProtocol.NativeResponses(input, models) : responses ? DeepAiProtocol.ResponsesToChat(input, models) : DeepAiProtocol.Chat(input, models);
             if (Volatile.Read(ref state) == 3) { await OpenAiSse.WriteErrorAsync(context, 503, "deepai_error", "DeepAI Code 授权已失效，请停止服务并重新登录或更新 Api-Key。", cancellation.Token); return; }
             await gate.WaitAsync(cancellation.Token); acquired = true; Interlocked.Decrement(ref waiting); queued = false;
-            cancellation.Token.ThrowIfCancellationRequested(); if (requestTimeout != queueTimeout) cancellation.CancelAfter(requestTimeout);
+            cancellation.Token.ThrowIfCancellationRequested(); cancellation.CancelAfter(requestTimeout);
             if (Volatile.Read(ref state) == 3) { await OpenAiSse.WriteErrorAsync(context, 503, "deepai_error", "DeepAI Code 授权已失效，请停止服务并重新登录或更新 Api-Key。", cancellation.Token); return; }
             if (!GatewayHost.TryConsumeHourlyQuota(requests, settings.HourlyQuota)) { await OpenAiSse.WriteErrorAsync(context, 429, "deepai_error", "已达到本机每账号每小时请求上限。", cancellation.Token); return; }
             Interlocked.Increment(ref total); counted = true; Volatile.Write(ref state, 1);

@@ -8,17 +8,21 @@ public sealed record DeepAiProduct
 {
     public const string DefaultEndpoint = "https://api.deepai.org", ModelBase = "/deepai_code", LaneVersion = "9", AppVersion = "0.3.58";
     public const string HeaderKey = "Api-Key", HeaderLane = "X-DeepAI-Code-Theos", HeaderInstance = "X-DeepAI-Code-Instance", HeaderMachine = "X-DeepAI-Code-Machine", HeaderProof = "X-DeepAI-Code-Proof";
-    public string Endpoint { get; init; }
-    public string NormalizedEndpoint { get; }
-    public string Host { get; }
-    private readonly Uri chatUri, respUri;
-
-    public DeepAiProduct(string Endpoint = DefaultEndpoint)
+    private string endpoint = "";
+    private Uri chatUri = null!, respUri = null!;
+    public string Endpoint
     {
-        this.Endpoint = Endpoint; string s = (Endpoint ?? "").Trim().TrimEnd('/');
-        Arg(Uri.TryCreate(s, UriKind.Absolute, out var u) && u.Scheme is "https" or "http" && u.UserInfo.Length == 0 && !string.IsNullOrEmpty(u.Host), "DeepAI Code 上游地址无效。");
-        NormalizedEndpoint = s; Host = u.Host; chatUri = new(s + ModelBase + "/chat/completions"); respUri = new(s + ModelBase + "/responses");
+        get => endpoint;
+        init
+        {
+            endpoint = value; string s = (value ?? "").Trim().TrimEnd('/');
+            Arg(Uri.TryCreate(s, UriKind.Absolute, out var u) && u.Scheme is "https" or "http" && u.UserInfo.Length == 0 && !string.IsNullOrEmpty(u.Host), "DeepAI Code 上游地址无效。");
+            NormalizedEndpoint = s; Host = u.Host; chatUri = new(s + ModelBase + "/chat/completions"); respUri = new(s + ModelBase + "/responses");
+        }
     }
+    public string NormalizedEndpoint { get; private set; } = "";
+    public string Host { get; private set; } = "";
+    public DeepAiProduct(string Endpoint = DefaultEndpoint) => this.Endpoint = Endpoint;
 
     public Uri ModelUrl(string path) => path == "/chat/completions" ? chatUri : path == "/responses" ? respUri : new(NormalizedEndpoint + ModelBase + path);
 

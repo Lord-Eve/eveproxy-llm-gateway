@@ -77,7 +77,7 @@ public static class GatewayHttp
         try { return JsonDocument.Parse(bytes); } catch (JsonException) { throw new UpstreamException(502, label + " 上游返回了无效的 JSON。"); }
     }
 
-    internal static JsonDocument ParseDoc(ReadOnlyMemory<byte> utf8, string error) { try { var d = JsonDocument.Parse(utf8); if (d.RootElement.ValueKind == JsonValueKind.Object) return d; d.Dispose(); } catch (JsonException) { } throw new UpstreamException(502, error); }
+    internal static JsonDocument ParseDoc(ReadOnlyMemory<byte> utf8, string error) { try { var d = JsonDocument.Parse(utf8); if (d.RootElement.ValueKind == JsonValueKind.Object) return d; d.Dispose(); } catch (Exception ex) when (ex is JsonException or InvalidOperationException) { } throw new UpstreamException(502, error); }
 
     internal static bool TryParseBeijingDate(string text, out DateTimeOffset value, TimeSpan? defaultOffset = null)
     {
@@ -136,7 +136,7 @@ internal struct SseDecoder(int maxBytes, string lineErr, string frameErr)
     private ReadOnlySpan<byte> TrimCr(ReadOnlySpan<byte> s) { if (s.Length > 0 && s[^1] == '\r') s = s[..^1]; if (s.Length > maxBytes) throw new UpstreamException(502, lineErr); return s; }
     private void Feed(ReadOnlySpan<byte> seg) { if (!seg.StartsWith("data:"u8)) return; var s = seg[5..]; while (s.Length > 0 && s[0] is (byte)' ' or (byte)'\t') s = s[1..]; Append(s); }
     private void Append(ReadOnlySpan<byte> s) { var d = data ??= new(512); if (!single.IsEmpty) { d.Write(single.Span); single = default; } if (d.WrittenCount > 0) d.Write([(byte)'\n']); if (d.WrittenCount + s.Length > maxBytes) throw new UpstreamException(502, frameErr); d.Write(s); }
-    private bool Emit(out ReadOnlyMemory<byte> payload, out bool done) { if (!single.IsEmpty) { payload = single; single = default; } else if (data is { WrittenCount: > 0 }) { payload = data.WrittenMemory; clearData = true; } else { payload = default; done = false; return false; } if (payload.Span.SequenceEqual("[DONE]"u8)) { payload = default; done = true; return true; } done = false; return true; }
+    private bool Emit(out ReadOnlyMemory<byte> payload, out bool done) { if (!single.IsEmpty) { payload = single; single = default; } else if (data is { WrittenCount: > 0 }) { payload = data.WrittenMemory; clearData = true; } else { payload = default; done = false; return false; } if (payload.Span.SequenceEqual("[DONE]"u8)) { payload = default; done = true; return true; } if (!System.Text.Unicode.Utf8.IsValid(payload.Span)) payload = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(payload.Span)); done = false; return true; }
 }
 
 internal static class GatewaySse
@@ -155,7 +155,7 @@ internal static class GatewaySse
         finally { ArrayPool<byte>.Shared.Return(rented); }
     }
 
-    public static JsonObject ParseObject(ReadOnlySpan<byte> utf8, string error) { try { return JsonNode.Parse(utf8) as JsonObject ?? throw new JsonException(); } catch (JsonException) { throw new UpstreamException(502, error); } }
+    public static JsonObject ParseObject(ReadOnlySpan<byte> utf8, string error) { try { return JsonNode.Parse(utf8) as JsonObject ?? throw new JsonException(); } catch (Exception ex) when (ex is JsonException or InvalidOperationException) { throw new UpstreamException(502, error); } }
 
     public static async IAsyncEnumerable<JsonObject> ReadChatObjectsAsync(HttpResponseMessage resp, string label, string displayName, Action<JsonElement> checkFrame, [EnumeratorCancellation] CancellationToken ct)
     {

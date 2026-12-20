@@ -3,8 +3,7 @@ namespace EveProxy.Gateway;
 public sealed record BuddyProduct(string Provider, string Name, string Endpoint, string Platform, string ProductCode)
 {
     public const string ClientVersion = "1.5.4", CodeBuddyProtocolVersion = "1.106.1", WorkBuddyProtocolVersion = "5.12.5";
-    private readonly Uri chatUri = new(Endpoint + "/v2/chat/completions");
-    public string Host { get; } = new Uri(Endpoint).Host;
+    public string Host => new Uri(Endpoint).Host;
     public string ProtocolVersion => Provider == Providers.CodeBuddy ? CodeBuddyProtocolVersion : WorkBuddyProtocolVersion;
     public string AttributionName => Provider == Providers.CodeBuddy ? "CodeBuddy" : "WorkBuddy";
     public string UserAgent(string? model = null) => Provider == Providers.CodeBuddy ? "CodeBuddyIDE/" + ProtocolVersion : $"WorkBuddy/{ProtocolVersion} {(model != null && (model.StartsWith("glm-", StringComparison.Ordinal) || model.StartsWith("hy", StringComparison.Ordinal) || model.StartsWith("kimi-", StringComparison.Ordinal) || model.StartsWith("minimax-", StringComparison.Ordinal)) ? "WorkBuddy" : "WorkBuddy AI")}/{ProtocolVersion} CLI/{ProtocolVersion}";
@@ -14,7 +13,7 @@ public sealed record BuddyProduct(string Provider, string Name, string Endpoint,
 
     internal HttpRequestMessage Request(HttpMethod method, string path, Account? account = null, bool control = true, string? model = null)
     {
-        var req = new HttpRequestMessage(method, path == "/v2/chat/completions" ? chatUri : new Uri(Endpoint + path));
+        var req = new HttpRequestMessage(method, Endpoint + path);
         req.Headers.TryAddWithoutValidation("User-Agent", UserAgent(control ? null : model)); req.Headers.TryAddWithoutValidation("X-Domain", Host);
         req.Headers.TryAddWithoutValidation("X-Product-Code", ProductCode); req.Headers.TryAddWithoutValidation("X-Product", control ? "SaaS" : AttributionName);
         if (!control) { req.Headers.TryAddWithoutValidation("X-IDE-Name", AttributionName); req.Headers.TryAddWithoutValidation("X-IDE-Type", AttributionName); req.Headers.TryAddWithoutValidation("X-IDE-Version", ProtocolVersion); }
