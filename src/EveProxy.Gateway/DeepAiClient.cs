@@ -151,15 +151,14 @@ public sealed class DeepAiClient(HttpClient http, Account account, DeepAiProduct
             using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(cancellation), Encoding.UTF8);
             var buffer = new StringBuilder();
             bool finished = false, done = false;
-            int total = 0;
             while (true)
             {
                 string? line = await reader.ReadLineAsync(cancellation);
                 if (line != null && line.Length > 0)
                 {
-                    total += line.Length;
-                    if (line.Length > DeepAiHttp.MaxJsonBytes || total > 16 * 1024 * 1024)
-                        throw new UpstreamException(502, "DeepAI Code 对话事件流过大。");
+                    // Only a single line or frame is capped; the gateway's request timeout ends a stream that never stops.
+                    if (line.Length > DeepAiHttp.MaxJsonBytes)
+                        throw new UpstreamException(502, "DeepAI Code 单行对话数据过大。");
                     if (line.StartsWith("data:", StringComparison.Ordinal))
                         buffer.Append(line[5..].TrimStart()).Append('\n');
                     if (buffer.Length > DeepAiHttp.MaxJsonBytes)
@@ -218,15 +217,13 @@ public sealed class DeepAiClient(HttpClient http, Account account, DeepAiProduct
         using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(cancellation), Encoding.UTF8);
         var buffer = new StringBuilder();
         bool completed = false;
-        int total = 0;
         while (true)
         {
             string? line = await reader.ReadLineAsync(cancellation);
             if (line != null && line.Length > 0)
             {
-                total += line.Length;
-                if (line.Length > DeepAiHttp.MaxJsonBytes || total > 16 * 1024 * 1024)
-                    throw new UpstreamException(502, "DeepAI Code Responses 事件流过大。");
+                if (line.Length > DeepAiHttp.MaxJsonBytes)
+                    throw new UpstreamException(502, "DeepAI Code Responses 单行数据过大。");
                 if (line.StartsWith("data:", StringComparison.Ordinal))
                     buffer.Append(line[5..].TrimStart()).Append('\n');
                 if (buffer.Length > DeepAiHttp.MaxJsonBytes)

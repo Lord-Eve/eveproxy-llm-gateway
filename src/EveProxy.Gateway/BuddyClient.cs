@@ -267,14 +267,15 @@ public sealed class BuddyClient(HttpClient http, Account account, Action<string,
         if (!string.Equals(response.Content.Headers.ContentType?.MediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase))
             throw new UpstreamException(502, product.Name + "未返回预期的对话事件流。");
         using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(cancellation), Encoding.UTF8);
-        var buffer = new StringBuilder(); bool finished = false, done = false; int total = 0;
+        var buffer = new StringBuilder(); bool finished = false, done = false;
         while (true)
         {
             string? line = await reader.ReadLineAsync(cancellation);
             if (line != null && line.Length > 0)
             {
-                total += line.Length;
-                if (line.Length > BuddyHttp.MaxJsonBytes || total > 16 * 1024 * 1024) throw new UpstreamException(502, "Buddy 对话事件流过大。");
+                // Only a single line or frame is capped. The whole stream is not: long reasoning arrives as many tiny
+                // deltas in large envelopes, and the gateway's request timeout already ends a stream that never stops.
+                if (line.Length > BuddyHttp.MaxJsonBytes) throw new UpstreamException(502, "Buddy 单行对话数据过大。");
                 if (line.StartsWith("data:", StringComparison.Ordinal)) buffer.Append(line[5..].TrimStart()).Append('\n');
                 if (buffer.Length > BuddyHttp.MaxJsonBytes) throw new UpstreamException(502, "Buddy 对话数据帧过大。");
                 continue;

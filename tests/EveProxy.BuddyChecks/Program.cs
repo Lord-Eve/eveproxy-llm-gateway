@@ -339,6 +339,20 @@ await using (var gateway = new BuddyGateway(quotaSettings, handler: quotaHandler
     using var first = await Send(api, Request()); using var second = await Send(api, Request());
     Check(first.IsSuccessStatusCode && (int)second.StatusCode == 429 && quotaHandler.Requests == 1, "The local hourly limit must prevent the extra upstream request.");
 }
+// Long reasoning arrives as many small deltas in large envelopes: the raw stream as a whole has no size cap, a single line still does.
+var longSettings = Fixture(); var longHandler = new FakeBuddy(Providers.CodeBuddy) { Mode = "long-stream" };
+await using (var gateway = new BuddyGateway(longSettings, handler: longHandler))
+{
+    await gateway.StartAsync(); using var api = Api(longSettings);
+    using (var response = await Send(api, Request()))
+    {
+        string body = await response.Content.ReadAsStringAsync();
+        Check(response.IsSuccessStatusCode && JsonNode.Parse(body)!["choices"]![0]!["message"]!["content"]?.ToString() == "答完了", "A complete reply whose raw event stream exceeds 16 MiB must not be cut off: " + body[..Math.Min(body.Length, 200)]);
+    }
+    longHandler.Mode = "oversized-line";
+    using (var response = await Send(api, Request()))
+        Check((int)response.StatusCode == 502 && (await response.Content.ReadAsStringAsync()).Contains("过大"), "A single event line above 4 MiB must still be refused.");
+}
 var canceledSettings = Fixture(); var waitingHandler = new FakeBuddy(Providers.CodeBuddy) { Mode = "wait" };
 await using (var gateway = new BuddyGateway(canceledSettings, handler: waitingHandler))
 {
@@ -389,6 +403,15 @@ sealed class FakeBuddy(string provider) : HttpMessageHandler
         if (Mode == "rate") return Json(new { code = 11135, message = "private upstream error fixture-buddy-access must not be reflected" }, HttpStatusCode.TooManyRequests);
         if (Mode == "plan-http") return Json(new { code = 11158, msg = "model [gemini] is not allowed for user type [personal_free_user]" }, HttpStatusCode.BadRequest);
         if (Mode == "plan-sse") return new(HttpStatusCode.OK) { Content = new StringContent("data: {\"code\":11158,\"msg\":\"model [gemini] is not allowed for user type [personal_free_user]\"}\n\n", Encoding.UTF8, "text/event-stream") };
+        if (Mode is "long-stream" or "oversized-line")
+        {
+            string pad = new('x', Mode == "long-stream" ? 1024 * 1024 : 4 * 1024 * 1024);
+            var stream = new StringBuilder();
+            for (int i = 0; i < (Mode == "long-stream" ? 17 : 1); i++)
+                stream.Append("data: {\"pad\":\"").Append(pad).Append("\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"想\"},\"finish_reason\":null}]}\n\n");
+            stream.Append("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"答完了\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n");
+            return new(HttpStatusCode.OK) { Content = new StringContent(stream.ToString(), Encoding.UTF8, "text/event-stream") };
+        }
         if (Mode == "unauthorized-once" && !retried) { retried = true; return Json(new { code = 401 }, HttpStatusCode.Unauthorized); }
         if (request.Content?.Headers.ContentType?.MediaType != "application/json" || request.Content.Headers.ContentType.CharSet != "utf-8") throw new Exception("The upstream chat body must be declared as UTF-8 JSON.");
         LastBody = await request.Content.ReadAsStringAsync(cancellation);

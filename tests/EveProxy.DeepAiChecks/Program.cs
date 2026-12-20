@@ -232,6 +232,27 @@ Check(fp1.Length == 64 && fp1 == fp2 && fp1.All(c => c is >= '0' and <= '9' or >
     await RejectAsync(async () => { await foreach (var _ in new DeepAiClient(otherHttp, account, product, fp1).ChatEventsAsync(builtRequest, CancellationToken.None)) { } }, 400, "Other 400 codes must surface as 400.");
     Check(otherAttempts == 1, "Other 400 codes must not trigger the sanitized retry.");
 
+    // The raw event stream as a whole has no size cap on either path; a single line above 4 MiB is still refused.
+    foreach (bool responses in new[] { false, true })
+    {
+        string path = responses ? "Responses" : "Chat";
+        string Padded(int size) => (responses ? """{"type":"response.reasoning_summary_text.delta","delta":"想","pad":"__PAD__"}""" : """{"choices":[{"index":0,"delta":{"reasoning_content":"想"},"finish_reason":null}],"pad":"__PAD__"}""").Replace("__PAD__", new string('x', size));
+        string[] ending = responses ? ["""{"type":"response.completed","response":{"id":"resp_long","status":"completed","output":[]}}"""] : ["""{"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}""", "[DONE]"];
+        async Task<int> ReadAsync(string[] events)
+        {
+            using var longHttp = new HttpClient(new StubHandler((_, _) => Task.FromResult(SseResponse(events))));
+            var longClient = new DeepAiClient(longHttp, account, product, fp1);
+            int frames = 0;
+            await foreach (var _ in responses ? longClient.ResponsesEventsAsync(new JsonObject { ["model"] = "gpt-6.2-astra", ["input"] = "hi" }, CancellationToken.None) : longClient.ChatEventsAsync(builtRequest, CancellationToken.None)) frames++;
+            return frames;
+        }
+        int read = 0;
+        string refused = "";
+        try { read = await ReadAsync([.. Enumerable.Repeat(Padded(1024 * 1024), 17), .. ending]); } catch (UpstreamException ex) { refused = ex.Message; }
+        Check(read == 18, $"A complete {path} reply whose raw event stream exceeds 16 MiB must not be cut off: {refused}");
+        await RejectAsync(async () => await ReadAsync([Padded(4 * 1024 * 1024), .. ending]), 502, $"A single {path} event line above 4 MiB must still be refused.");
+    }
+
     // /theos lane_version above this build's lane is reported as drift.
     using (var driftHttp = new HttpClient(new StubHandler((_, _) => Task.FromResult(JsonResponse(HttpStatusCode.OK, """{"balance":"1","lane_version":10}""")))))
     {
