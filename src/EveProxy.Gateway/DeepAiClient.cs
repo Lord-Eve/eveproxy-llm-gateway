@@ -1,255 +1,108 @@
-using System.Globalization;
-using System.Net.Http.Headers;
-using System.Runtime.CompilerServices;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
-using System.Text.Encodings.Web;
-using System.Text.Json.Nodes;
-using EveProxy.Core;
-
 namespace EveProxy.Gateway;
 
 public sealed class DeepAiClient(HttpClient http, Account account, DeepAiProduct? product = null, string? machineFingerprint = null, Action<string>? log = null)
 {
-    // Upstream drops the head of request bodies above about 196,608 bytes without an error
-    // (system prompt and earliest turns; reported by DeepAICode2API issue #7). Such requests
-    // are still sent, as the official client does, but the local log records the size.
     public const int SilentTruncationBytes = 196608;
-    // Base64 images make bodies large: write them once as UTF-8 and keep '+' unescaped.
-    private static readonly JsonSerializerOptions UpstreamJson = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private readonly DeepAiProduct product = product ?? new DeepAiProduct();
     private readonly string instanceId = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
     private readonly string? explicitFingerprint = machineFingerprint;
 
-    private async Task<HttpResponseMessage> SendRawAsync(Func<string, HttpRequestMessage> create, CancellationToken cancellation)
+    private async Task<HttpResponseMessage> SendRawAsync(Func<string, HttpRequestMessage> create, CancellationToken ct)
     {
-        string fingerprint = explicitFingerprint ?? await DeepAiMachine.DetectAsync(cancellation);
-        using var request = create(fingerprint);
-        try { return await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation); }
+        using var req = create(explicitFingerprint ?? await DeepAiMachine.DetectAsync(ct));
+        try { return await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct); }
         catch (HttpRequestException ex) { throw new UpstreamException(502, "DeepAI Code 上游连接失败，请检查网络。", inner: ex); }
     }
 
-    private byte[] Payload(JsonObject body, bool report = true)
+    private ReadOnlyMemory<byte> Payload(JsonObject body, int hint = 512, bool report = true)
     {
-        byte[] payload = JsonSerializer.SerializeToUtf8Bytes(body, UpstreamJson);
-        if (report && payload.Length > SilentTruncationBytes)
-            log?.Invoke($"DeepAI Code 请求体约 {payload.Length / 1024} KB，超过上游约 {SilentTruncationBytes / 1024} KB 的已知截断阈值，最早的系统提示或历史可能被上游丢弃。");
-        return payload;
+        var bytes = SerializeJson(body, hint);
+        if (report && bytes.Length > SilentTruncationBytes) log?.Invoke($"DeepAI Code 请求体约 {bytes.Length / 1024} KB，超过上游约 {SilentTruncationBytes / 1024} KB 的已知截断阈值，最早的系统提示或历史可能被上游丢弃。");
+        return bytes;
     }
 
-    private static ByteArrayContent JsonContent(byte[] payload)
+    public async Task<IReadOnlyList<DeepAiModel>> FetchModelsAsync(CancellationToken ct)
     {
-        var content = new ByteArrayContent(payload);
-        content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
-        return content;
-    }
-
-    public async Task<IReadOnlyList<DeepAiModel>> FetchModelsAsync(CancellationToken cancellation)
-    {
-        using var response = await SendRawAsync(fp => product.Request(HttpMethod.Get, "/models", account.AccessToken, instanceId, fp), cancellation);
-        if (!response.IsSuccessStatusCode) throw (await DeepAiHttp.ReadErrorAsync(response, cancellation)).Exception;
-        using var json = await DeepAiHttp.ReadJsonAsync(response, cancellation);
+        using var resp = await SendRawAsync(fp => product.Request(HttpMethod.Get, "/models", account.AccessToken, instanceId, fp), ct);
+        if (!resp.IsSuccessStatusCode) throw (await DeepAiHttp.ReadErrorAsync(resp, ct)).Exception;
+        using var json = await DeepAiHttp.ReadJsonAsync(resp, ct);
         var models = ParseModels(json.RootElement);
-        if (models.Count == 0) throw new UpstreamException(502, "DeepAI Code 没有返回可识别的模型目录，请检查 Api-Key 或上游状态。");
-        return models;
+        return models.Count > 0 ? models : throw new UpstreamException(502, "DeepAI Code 没有返回可识别的模型目录，请检查 Api-Key 或上游状态。");
     }
 
     internal static IReadOnlyList<DeepAiModel> ParseModels(JsonElement root)
     {
-        if (root.ValueKind != JsonValueKind.Object) return [];
-        JsonElement list = default;
-        if (root.TryGetProperty("models", out var declared) && declared.ValueKind == JsonValueKind.Array) list = declared;
-        else if (root.TryGetProperty("data", out var fallback) && fallback.ValueKind == JsonValueKind.Array) list = fallback;
-        else return [];
-
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        var result = new List<DeepAiModel>();
-        foreach (var entry in list.EnumerateArray())
+        if (!Prop(root, "models", JsonValueKind.Array, out var list) && !Prop(root, "data", JsonValueKind.Array, out list)) return [];
+        var seen = new HashSet<string>(StringComparer.Ordinal); var result = new List<DeepAiModel>();
+        foreach (var e in list.EnumerateArray())
         {
-            if (entry.ValueKind != JsonValueKind.Object) continue;
-            string id = DeepAiHttp.Text(entry, "id").Trim();
-            if (!ValidModelId(id) || !seen.Add(id)) continue;
-            string name = DeepAiHttp.Text(entry, "name").Trim();
-            string safeName = name.Length is > 0 and <= 160 && !name.Any(char.IsControl) ? name : id;
-            int? contextWindow = PositiveInt(entry, "contextWindow");
-            int? maxTokens = PositiveInt(entry, "maxTokens");
-            string api = DeepAiHttp.Text(entry, "api").Trim();
-            string theos = DeepAiHttp.Text(entry, "theosPerRequest").Trim();
-            bool reasoning = entry.TryGetProperty("reasoning", out var r) && r.ValueKind == JsonValueKind.True;
-            bool? images = entry.TryGetProperty("input", out var input) && input.ValueKind == JsonValueKind.Array
-                ? input.EnumerateArray().Any(v => v.ValueKind == JsonValueKind.String && v.GetString() == "image")
-                : null;
-            bool premier = entry.TryGetProperty("premier", out var p) && p.ValueKind == JsonValueKind.True;
-            result.Add(new(id, safeName, contextWindow, maxTokens, api.Length > 0 ? api : null, theos.Length > 0 ? theos : null, reasoning, images, premier));
+            if (e.ValueKind != JsonValueKind.Object) continue;
+            string id = Text(e, "id").Trim(); if (!ValidModelId(id) || !seen.Add(id)) continue;
+            string name = Text(e, "name").Trim(), api = Text(e, "api").Trim(), theos = Text(e, "theosPerRequest").Trim();
+            bool? imgs = Prop(e, "input", JsonValueKind.Array, out var inp) ? inp.EnumerateArray().Any(v => v.ValueKind == JsonValueKind.String && v.GetString() == "image") : null;
+            result.Add(new(id, name.Length is > 0 and <= 160 && !name.Any(char.IsControl) ? name : id, PositiveInt(e, "contextWindow"), PositiveInt(e, "maxTokens"), api.Length > 0 ? api : null, theos.Length > 0 ? theos : null, Prop(e, "reasoning", JsonValueKind.True, out _), imgs, Prop(e, "premier", JsonValueKind.True, out _)));
         }
         return result;
     }
 
-    private static int? PositiveInt(JsonElement entry, string name)
-        => entry.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int number) && number > 0 ? number : null;
-
-    private static bool ValidModelId(string id)
-        => id.Length is > 0 and <= 160 && id.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or ':' or '/');
-
-    // Strictly on-demand balance query (never called automatically in background or before chat).
-    public async Task<DeepAiBalance> FetchBalanceAsync(CancellationToken cancellation)
+    public async Task<DeepAiBalance> FetchBalanceAsync(CancellationToken ct)
     {
-        using var response = await SendRawAsync(fp => product.Request(HttpMethod.Get, "/theos", account.AccessToken, instanceId, fp), cancellation);
-        if (!response.IsSuccessStatusCode) throw (await DeepAiHttp.ReadErrorAsync(response, cancellation)).Exception;
-        using var json = await DeepAiHttp.ReadJsonAsync(response, cancellation);
-        var root = json.RootElement;
-        if (root.ValueKind != JsonValueKind.Object) throw new UpstreamException(502, "DeepAI Code 额度响应格式无效。");
-        string balanceText = DeepAiHttp.Text(root, "balance");
-        if (!decimal.TryParse(balanceText, NumberStyles.Float, CultureInfo.InvariantCulture, out decimal balance))
-            throw new UpstreamException(502, "DeepAI Code 额度响应缺少有效余额字段。");
-        string grantedText = DeepAiHttp.Text(root, "granted");
-        decimal granted = decimal.TryParse(grantedText, NumberStyles.Float, CultureInfo.InvariantCulture, out decimal parsedGranted) ? parsedGranted : 0;
-        string refreshAt = DeepAiHttp.Text(root, "refresh_at").Trim();
-        int? laneVersion = PositiveInt(root, "lane_version");
-        return new(decimal.Round(balance, 4, MidpointRounding.AwayFromZero), decimal.Round(granted, 4, MidpointRounding.AwayFromZero),
-            refreshAt.Length > 0 && refreshAt.Length <= 64 && !refreshAt.Any(char.IsControl) ? refreshAt : null, laneVersion, DateTimeOffset.UtcNow);
+        using var resp = await SendRawAsync(fp => product.Request(HttpMethod.Get, "/theos", account.AccessToken, instanceId, fp), ct);
+        if (!resp.IsSuccessStatusCode) throw (await DeepAiHttp.ReadErrorAsync(resp, ct)).Exception;
+        using var json = await DeepAiHttp.ReadJsonAsync(resp, ct); var r = json.RootElement;
+        if (r.ValueKind != JsonValueKind.Object || !decimal.TryParse(Text(r, "balance"), NumberStyles.Float, CultureInfo.InvariantCulture, out decimal bal)) throw new UpstreamException(502, "DeepAI Code 额度响应缺少有效余额字段。");
+        decimal granted = decimal.TryParse(Text(r, "granted"), NumberStyles.Float, CultureInfo.InvariantCulture, out decimal g) ? g : 0;
+        string refAt = Text(r, "refresh_at").Trim();
+        return new(decimal.Round(bal, 4, MidpointRounding.AwayFromZero), decimal.Round(granted, 4, MidpointRounding.AwayFromZero), refAt.Length is > 0 and <= 64 && !refAt.Any(char.IsControl) ? refAt : null, PositiveInt(r, "lane_version"), DateTimeOffset.UtcNow);
     }
+
+    private async Task<HttpResponseMessage> OpenChatAsync(JsonObject request, int hint, CancellationToken ct)
+    {
+        var body = StreamBody(request);
+        for (int i = 0; i < 2; i++)
+        {
+            var payload = Payload(body, hint);
+            var resp = await SendRawAsync(fp => { var m = product.Request(HttpMethod.Post, "/chat/completions", account.AccessToken, instanceId, fp, sse: true); m.Content = JsonBody(payload); return m; }, ct);
+            if (resp.IsSuccessStatusCode) { if (!string.Equals(resp.Content.Headers.ContentType?.MediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase)) { resp.Dispose(); throw new UpstreamException(502, "DeepAI Code 未返回预期的对话事件流。"); } return resp; }
+            var err = await DeepAiHttp.ReadErrorAsync(resp, ct); resp.Dispose();
+            if (i == 0 && err.BodyRejected) { var san = DeepAiProtocol.SanitizeDesktopChat(body); if (!Payload(san, hint, false).Span.SequenceEqual(payload.Span)) { body = san; continue; } }
+            throw err.Exception;
+        }
+        throw new UpstreamException(502, "DeepAI Code 上游未返回有效响应。");
+    }
+
+    private static void CheckChatFrame(JsonElement root) { if (root.TryGetProperty("error", out var err) && err.ValueKind != JsonValueKind.Null) throw DeepAiHttp.MapFailure(502, err.ValueKind == JsonValueKind.Object ? Text(err, "code") : ""); }
 
     public async IAsyncEnumerable<JsonObject> ChatEventsAsync(JsonObject request, [EnumeratorCancellation] CancellationToken cancellation)
     {
-        JsonObject body = (JsonObject)request.DeepClone();
-        body["stream"] = true;
-        HttpResponseMessage? response = null;
-        try
-        {
-            for (int attempt = 0; attempt < 2; attempt++)
-            {
-                byte[] upstreamBody = Payload(body);
-                response = await SendRawAsync(fp =>
-                {
-                    var message = product.Request(HttpMethod.Post, "/chat/completions", account.AccessToken, instanceId, fp);
-                    message.Headers.Accept.Clear();
-                    message.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
-                    message.Content = JsonContent(upstreamBody);
-                    return message;
-                }, cancellation);
-                if (response.IsSuccessStatusCode) break;
-                var error = await DeepAiHttp.ReadErrorAsync(response, cancellation);
-                response.Dispose();
-                response = null;
-                if (attempt == 0 && error.BodyRejected)
-                {
-                    var sanitized = DeepAiProtocol.SanitizeDesktopChat(body);
-                    if (!Payload(sanitized, false).AsSpan().SequenceEqual(upstreamBody))
-                    {
-                        body = sanitized;
-                        continue;
-                    }
-                }
-                throw error.Exception;
-            }
-            if (response == null) throw new UpstreamException(502, "DeepAI Code 上游未返回有效响应。");
-            if (!string.Equals(response.Content.Headers.ContentType?.MediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase))
-                throw new UpstreamException(502, "DeepAI Code 未返回预期的对话事件流。");
+        using var resp = await OpenChatAsync(request, 512, cancellation);
+        await foreach (var f in GatewaySse.ReadChatObjectsAsync(resp, "DeepAI Code", "DeepAI Code ", CheckChatFrame, cancellation)) yield return f;
+    }
 
-            using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(cancellation), Encoding.UTF8);
-            var buffer = new StringBuilder();
-            bool finished = false, done = false;
-            while (true)
-            {
-                string? line = await reader.ReadLineAsync(cancellation);
-                if (line != null && line.Length > 0)
-                {
-                    // Only a single line or frame is capped; the gateway's request timeout ends a stream that never stops.
-                    if (line.Length > DeepAiHttp.MaxJsonBytes)
-                        throw new UpstreamException(502, "DeepAI Code 单行对话数据过大。");
-                    if (line.StartsWith("data:", StringComparison.Ordinal))
-                        buffer.Append(line[5..].TrimStart()).Append('\n');
-                    if (buffer.Length > DeepAiHttp.MaxJsonBytes)
-                        throw new UpstreamException(502, "DeepAI Code 对话数据帧过大。");
-                    continue;
-                }
-                string payload = buffer.ToString().TrimEnd('\n');
-                buffer.Clear();
-                if (payload == "[DONE]") { done = true; break; }
-                if (payload.Length > 0)
-                {
-                    JsonObject frame;
-                    try { frame = JsonNode.Parse(payload) as JsonObject ?? throw new JsonException(); }
-                    catch (JsonException) { throw new UpstreamException(502, "DeepAI Code 返回了无效的对话数据帧。"); }
-                    if (frame["error"] is JsonNode errorNode)
-                    {
-                        string code = errorNode is JsonObject err ? err["code"]?.ToString() ?? "" : "";
-                        throw DeepAiHttp.MapFailure(502, code);
-                    }
-                    if (frame["choices"] is JsonArray choices)
-                        foreach (var choice in choices.OfType<JsonObject>())
-                            if (choice["finish_reason"] is JsonValue value && value.TryGetValue<string>(out var reason) && !string.IsNullOrEmpty(reason))
-                                finished = true;
-                    yield return frame;
-                }
-                if (line == null) break;
-            }
-            if (!finished || !done) throw new UpstreamException(502, "DeepAI Code 回复提前中断，未收到完整结束标记。");
-        }
-        finally
-        {
-            response?.Dispose();
-        }
+    internal async Task StreamChatIntoAsync(JsonObject request, int hint, OpenAiStreamResult result, Action<string, string> onDelta, Func<ValueTask>? flush, CancellationToken ct)
+    {
+        using var resp = await OpenChatAsync(request, hint, ct);
+        await GatewaySse.PumpChatAsync(resp, "DeepAI Code", "DeepAI Code ", false, CheckChatFrame, result, onDelta, flush, ct);
     }
 
     public async IAsyncEnumerable<JsonObject> ResponsesEventsAsync(JsonObject request, [EnumeratorCancellation] CancellationToken cancellation)
     {
-        JsonObject body = (JsonObject)request.DeepClone();
-        body["stream"] = true;
-        body["store"] = false;
-        if (string.IsNullOrWhiteSpace(body["instructions"]?.GetValue<string>()))
-            body["instructions"] = "You are a helpful assistant.";
-        byte[] upstreamBody = Payload(body);
-        using var response = await SendRawAsync(fp =>
+        bool ok = request["stream"] is JsonValue sv && sv.TryGetValue<bool>(out bool st) && st && request["store"] is JsonValue stv && stv.TryGetValue<bool>(out bool sto) && !sto && !string.IsNullOrWhiteSpace(Str(request["instructions"]));
+        JsonObject body = ok ? request : (JsonObject)request.DeepClone();
+        if (!ok) { body["stream"] = true; body["store"] = false; if (string.IsNullOrWhiteSpace(Str(body["instructions"]))) body["instructions"] = "You are a helpful assistant."; }
+        var payload = Payload(body);
+        using var resp = await SendRawAsync(fp => { var m = product.Request(HttpMethod.Post, "/responses", account.AccessToken, instanceId, fp, sse: true); m.Content = JsonBody(payload); return m; }, cancellation);
+        if (!resp.IsSuccessStatusCode) throw (await DeepAiHttp.ReadErrorAsync(resp, cancellation)).Exception;
+        if (!string.Equals(resp.Content.Headers.ContentType?.MediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase)) throw new UpstreamException(502, "DeepAI Code 未返回预期的 Responses 事件流。");
+        using var stream = await resp.Content.ReadAsStreamAsync(cancellation); bool completed = false;
+        await foreach (var (ev, isDone) in GatewaySse.ReadFramesAsync(stream, MaxJsonBytes, "DeepAI Code Responses 单行数据过大。", "DeepAI Code Responses 数据帧过大。", cancellation))
         {
-            var message = product.Request(HttpMethod.Post, "/responses", account.AccessToken, instanceId, fp);
-            message.Headers.Accept.Clear();
-            message.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
-            message.Content = JsonContent(upstreamBody);
-            return message;
-        }, cancellation);
-        if (!response.IsSuccessStatusCode) throw (await DeepAiHttp.ReadErrorAsync(response, cancellation)).Exception;
-        if (!string.Equals(response.Content.Headers.ContentType?.MediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase))
-            throw new UpstreamException(502, "DeepAI Code 未返回预期的 Responses 事件流。");
-
-        using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(cancellation), Encoding.UTF8);
-        var buffer = new StringBuilder();
-        bool completed = false;
-        while (true)
-        {
-            string? line = await reader.ReadLineAsync(cancellation);
-            if (line != null && line.Length > 0)
-            {
-                if (line.Length > DeepAiHttp.MaxJsonBytes)
-                    throw new UpstreamException(502, "DeepAI Code Responses 单行数据过大。");
-                if (line.StartsWith("data:", StringComparison.Ordinal))
-                    buffer.Append(line[5..].TrimStart()).Append('\n');
-                if (buffer.Length > DeepAiHttp.MaxJsonBytes)
-                    throw new UpstreamException(502, "DeepAI Code Responses 数据帧过大。");
-                continue;
-            }
-            string payload = buffer.ToString().TrimEnd('\n');
-            buffer.Clear();
-            if (payload == "[DONE]") break;
-            if (payload.Length > 0)
-            {
-                JsonObject frame;
-                try { frame = JsonNode.Parse(payload) as JsonObject ?? throw new JsonException(); }
-                catch (JsonException) { throw new UpstreamException(502, "DeepAI Code 返回了无效的 Responses 数据帧。"); }
-                string? type = frame["type"]?.ToString();
-                JsonNode? errorNode = frame["error"] ?? (frame["response"] as JsonObject)?["error"];
-                if (type is "error" or "response.failed" || errorNode is not null)
-                {
-                    string code = errorNode is JsonObject err ? err["code"]?.ToString() ?? "" : "";
-                    throw DeepAiHttp.MapFailure(502, code);
-                }
-                if (type is "response.completed" or "response.incomplete") completed = true;
-                yield return frame;
-                if (completed) break;
-            }
-            if (line == null) break;
+            if (isDone) break;
+            var frame = GatewaySse.ParseObject(ev.Span, "DeepAI Code 返回了无效的 Responses 数据帧。");
+            string? type = frame["type"]?.ToString(); JsonNode? err = frame["error"] ?? (frame["response"] as JsonObject)?["error"];
+            if (type is "error" or "response.failed" || err is not null) throw DeepAiHttp.MapFailure(502, err is JsonObject eo ? eo["code"]?.ToString() ?? "" : "");
+            if (type is "response.completed" or "response.incomplete") completed = true;
+            yield return frame; if (completed) break;
         }
         if (!completed) throw new UpstreamException(502, "DeepAI Code Responses 回复提前中断，未收到完成事件。");
     }
