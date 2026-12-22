@@ -3,12 +3,14 @@ namespace EveProxy.Gateway;
 public sealed record GrokTokens(string AccessToken, string RefreshToken, long ExpiresAt);
 public sealed record GrokAuthorization(Uri Url, string State, string Verifier);
 
+// A code is usable only by the login attempt that created its PKCE verifier.
 public sealed class GrokLoginInput(CancellationToken token) : OAuthCodeInput(token)
 {
     public bool SubmitCode(string code) { code = code.Trim(); return IsAsciiToken(code, 1, 8192) && TryComplete(code); }
     internal void Reject() => Fail("Grok 登录未获授权，请重试。");
 }
 
+// Independent implementation of the public OAuth/PKCE protocol; reference Cherry Studio v2.1.6.
 public sealed class GrokOAuth(HttpClient http, int callbackPort = 56121)
 {
     public const string ClientId = "b1a00492-073a-47ea-816f-4c329264a828";
@@ -51,6 +53,7 @@ public sealed class GrokOAuth(HttpClient http, int callbackPort = 56121)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct); timeout.CancelAfter(TimeSpan.FromMinutes(5));
         var attempt = await AuthorizeAsync(timeout.Token); using var input = new GrokLoginInput(timeout.Token);
+        // Bind before opening the browser; a busy Cherry callback port fails without consuming a code.
         return await LoopbackOAuth.RunCallbackServerAsync(callbackPort, "/callback", attempt.State, "Invalid authorization callback.", "登录回调已收到，请返回桌面程序。此页面可关闭。",
             input.Reject, input.SubmitCode, async _ => { codeReady?.Invoke(input); await openBrowser(attempt.Url); return await ExchangeAsync(await input.Code.WaitAsync(timeout.Token), attempt.Verifier, timeout.Token); }, timeout.Token);
     }

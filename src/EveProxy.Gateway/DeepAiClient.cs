@@ -2,6 +2,9 @@ namespace EveProxy.Gateway;
 
 public sealed class DeepAiClient(HttpClient http, Account account, DeepAiProduct? product = null, string? machineFingerprint = null, Action<string>? log = null)
 {
+    // Upstream drops the head of request bodies above about 196,608 bytes without an error
+    // (system prompt and earliest turns; reported by DeepAICode2API issue #7). Such requests
+    // are still sent, as the official client does, but the local log records the size.
     public const int SilentTruncationBytes = 196608;
     private readonly DeepAiProduct product = product ?? new DeepAiProduct();
     private readonly string instanceId = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
@@ -45,6 +48,7 @@ public sealed class DeepAiClient(HttpClient http, Account account, DeepAiProduct
         return result;
     }
 
+    // Strictly on-demand balance query (never called automatically in background or before chat).
     public async Task<DeepAiBalance> FetchBalanceAsync(CancellationToken ct)
     {
         using var resp = await SendRawAsync(fp => product.Request(HttpMethod.Get, "/theos", account.AccessToken, instanceId, fp), ct);

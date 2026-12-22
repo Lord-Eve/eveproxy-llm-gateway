@@ -3,12 +3,19 @@ using System.Net.Http.Json;
 namespace EveProxy.Gateway;
 
 public sealed record ChatDelta(string Text, string Reasoning);
+// One web turn. Conversation is "" for a new conversation and holds the upstream ID once known.
+// A kept conversation is not deleted by the client; the caller owns its cleanup.
+// Reply is the latest full text snapshot from upstream. Unlike the concatenated deltas it is not
+// affected when the web page rewrites text it has already sent.
+// DrewImage is set when the web model used its built-in image generation; Images holds the https URLs.
 public sealed class QingyanTurn(string prompt, bool search, bool thinking, string conversation = "", bool keep = false)
 {
     public string Prompt { get; } = prompt; public bool Search { get; } = search; public bool Thinking { get; } = thinking; public bool Keep { get; } = keep;
     public string Conversation { get; internal set; } = conversation; public string Reply { get; internal set; } = ""; public bool DrewImage { get; internal set; } public List<string> Images { get; } = [];
 }
 
+// Protocol reference: Lequait/dsh-glm-web a774779de6d06017ec606b82dde1e51f26e4e3fe (MIT).
+// HTTP endpoints and payloads are implemented independently in C#; see THIRD-PARTY-NOTICES.md.
 public sealed class QingyanClient(HttpClient http, Account account, Action<string, string>? rotated = null)
 {
     private const string Origin = "https://chatglm.cn", Assistant = "65940acff94777010aa6b796";
@@ -16,6 +23,7 @@ public sealed class QingyanClient(HttpClient http, Account account, Action<strin
     private static readonly MediaTypeWithQualityHeaderValue JsonAccept = new("application/json");
     private static readonly (string K, string V)[] BaseHeaders = [("Origin", Origin), ("App-Name", "chatglm"), ("X-App-Fr", "browser_extension"), ("X-App-Platform", "pc"), ("X-App-Version", "0.0.1"), ("X-Lang", "zh"), ("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36")];
     private string access = ""; private DateTimeOffset expires; private (string Old, string Next)? unsaved;
+    // Upstream waits; adjustable so checks do not have to wait the full time.
     internal static TimeSpan FirstFrameTimeout { get; set; } = TimeSpan.FromSeconds(45);
     internal static TimeSpan IdleTimeout { get; set; } = TimeSpan.FromSeconds(60);
 
@@ -47,6 +55,7 @@ public sealed class QingyanClient(HttpClient http, Account account, Action<strin
         string? next = Prop(res, "refresh_token", JsonValueKind.String, out var r) ? r.GetString() : null;
         if (!string.IsNullOrEmpty(next) && next != account.RefreshToken) { if (next.Any(c => c < 33 || c > 126)) throw new UpstreamException(502, "清言返回了无效的登录凭据。"); string old = unsaved?.Old ?? account.RefreshToken; account.RefreshToken = next; SaveRotated(old, next); }
         access = val.GetString()!; if (access.Any(c => c < 33 || c > 126)) { access = ""; throw new UpstreamException(502, "清言返回了无效的访问令牌。"); }
+        // Community-observed lifetime, not an official guarantee. Rejected tokens are invalidated.
         expires = DateTimeOffset.UtcNow.AddHours(2);
     }
 
@@ -78,8 +87,11 @@ public sealed class QingyanClient(HttpClient http, Account account, Action<strin
         try
         {
             var meta = new Dictionary<string, object> { ["channel"] = "", ["draft_id"] = "", ["if_plus_model"] = true, ["input_question_type"] = "xxxx", ["is_networking"] = turn.Search, ["is_test"] = false, ["platform"] = "pc", ["quote_log_id"] = "", ["cogview"] = new { rm_label_watermark = false } };
+            // chat_mode "zero" selects the web reasoning model, which answers noticeably later.
             if (turn.Thinking) meta["chat_mode"] = "zero";
             using var req = Request("/chatglm/backend-api/assistant/stream", access, new { assistant_id = Assistant, conversation_id = turn.Conversation, project_id = "", chat_type = "user_chat", messages = new[] { new { role = "user", content = new[] { new { type = "text", text = prompt } } } }, meta_data = meta }, true);
+            // When the web service is overloaded it holds the request for about two minutes before a 504.
+            // Give up earlier so the account is free again and the client does not answer stale messages.
             using var watchdog = CancellationTokenSource.CreateLinkedTokenSource(cancellation); watchdog.CancelAfter(FirstFrameTimeout); bool started = false;
             using var resp = await GuardAsync(() => new ValueTask<HttpResponseMessage>(http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, watchdog.Token)), cancellation, true);
             CheckHttp(resp);
@@ -100,6 +112,7 @@ public sealed class QingyanClient(HttpClient http, Account account, Action<strin
             if (!finished) throw new UpstreamException(502, "清言响应提前中断，未收到完成标记；本次请求未计为成功。");
             if (text.Length == 0) throw new UpstreamException(502, "清言返回了空回复，请在网页端检查账号状态。");
         }
+        // Cleanup runs in the background so the reply is not held back by it.
         finally { if (!turn.Keep && turn.Conversation.Length > 0) _ = DeleteAsync(turn.Conversation); }
     }
 
@@ -113,6 +126,8 @@ public sealed class QingyanClient(HttpClient http, Account account, Action<strin
         {
             idx++; if (part.TryGetProperty("role", out var r) && r.ToString() == "user" || !Prop(part, "content", JsonValueKind.Array, out var c)) continue;
             var sb = new StringBuilder(); foreach (var it in c.EnumerateArray()) if (it.TryGetProperty("type", out var k) && k.ToString() == type && Prop(it, type, JsonValueKind.String, out var v)) sb.Append(v.GetString());
+            // The echoed question is a separate leading part. Remove it before merging snapshots,
+            // otherwise a genuine answer that starts with the question (e.g. 你好 → 你好！) is damaged.
             string next = sb.ToString(); if (next.Length == 0 || type == "text" && idx == 0 && parts.GetArrayLength() > 1 && next == prompt) continue;
             int m = pieces.FindLastIndex(old => old.StartsWith(next, StringComparison.Ordinal) || next.StartsWith(old, StringComparison.Ordinal));
             if (m < 0) pieces.Add(next); else if (next.Length > pieces[m].Length) pieces[m] = next;
@@ -120,6 +135,7 @@ public sealed class QingyanClient(HttpClient http, Account account, Action<strin
         return string.Concat(pieces);
     }
 
+    // Image parts from the web model's built-in drawing (cogview): content items of type "image".
     private static void CollectImages(JsonElement frame, QingyanTurn turn)
     {
         if (!Prop(frame, "parts", JsonValueKind.Array, out var parts)) return;
@@ -134,9 +150,12 @@ public sealed class QingyanClient(HttpClient http, Account account, Action<strin
     {
         if (next.Length == 0 || prev.StartsWith(next, StringComparison.Ordinal)) return "";
         if (next.StartsWith(prev, StringComparison.Ordinal)) { string d = next[prev.Length..]; prev = next; return d; }
+        // Preserve punctuation; whitespace-only reformatting of an already emitted snapshot is not new content.
         int i = 0, j = 0; bool any = false, same = true;
         while (same) { while (i < prev.Length && char.IsWhiteSpace(prev[i])) i++; while (j < next.Length && char.IsWhiteSpace(next[j])) j++; if (i == prev.Length || j == next.Length) { same = any && i == prev.Length && j == next.Length; break; } if (prev[i++] != next[j++]) same = false; any = true; }
         if (same) return "";
+        // Frames are full snapshots, so a snapshot that rewrote earlier text is not new text in full.
+        // Emit only what extends past the text already sent; the final reply uses the last snapshot.
         string tail = next.Length > prev.Length ? next[prev.Length..] : ""; prev = next; return tail;
     }
 }

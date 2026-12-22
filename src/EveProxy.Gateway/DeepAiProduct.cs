@@ -4,9 +4,15 @@ using System.Runtime.InteropServices;
 
 namespace EveProxy.Gateway;
 
+// Protocol reference: 2951461586/DeepAICode2API (commit
+// 7cf36e0d57aa281d5ed81254bdc85f64677763ec, MIT) and
+// REALOIYO/dsh-deepai-connector (commit 6642f1e6fdc82e071ae80fab89f3c49fbb5b70e4, MIT). No upstream runtime or native helper is bundled.
 public sealed record DeepAiProduct
 {
+    // Lane 9 matches DeepAI Code desktop 0.3.58 (2026-12-06); upstream answers 426 to lanes 7, 8 and 10.
     public const string DefaultEndpoint = "https://api.deepai.org", ModelBase = "/deepai_code", LaneVersion = "9", AppVersion = "0.3.58";
+    // HeaderProof is registered for protocol documentation only; X-DeepAI-Code-Proof requires the
+    // official desktop app's proprietary build key / helper and is deliberately omitted.
     public const string HeaderKey = "Api-Key", HeaderLane = "X-DeepAI-Code-Theos", HeaderInstance = "X-DeepAI-Code-Instance", HeaderMachine = "X-DeepAI-Code-Machine", HeaderProof = "X-DeepAI-Code-Proof";
     private string endpoint = "";
     private Uri chatUri = null!, respUri = null!;
@@ -29,6 +35,7 @@ public sealed record DeepAiProduct
     internal HttpRequestMessage Request(HttpMethod method, string path, string? apiKey, string instanceId, string machineFingerprint, bool sse = false)
     {
         var r = new HttpRequestMessage(method, ModelUrl(path));
+        // Match the official desktop server's Node fetch header shape.
         r.Headers.TryAddWithoutValidation("User-Agent", "node"); r.Headers.TryAddWithoutValidation("Accept", sse ? "text/event-stream" : "*/*");
         r.Headers.TryAddWithoutValidation("Accept-Language", "*"); r.Headers.TryAddWithoutValidation("Sec-Fetch-Mode", "cors");
         r.Headers.TryAddWithoutValidation(HeaderLane, LaneVersion); r.Headers.TryAddWithoutValidation(HeaderInstance, instanceId);
@@ -55,6 +62,7 @@ public static class DeepAiMachine
 
     [DllImport("kernel32.dll", SetLastError = true)] private static extern uint GetSystemFirmwareTable(uint sig, uint id, byte[]? buf, uint size);
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode)] private static extern int RegGetValueW(IntPtr hkey, string subKey, string val, uint flags, out uint type, char[]? data, ref uint size);
+    // 0x52534D42 is 'RSMB'.
     private static string? ReadSmbios() { try { uint sz = GetSystemFirmwareTable(0x52534D42, 0, null, 0); if (sz is < 8 or > 16 * 1024 * 1024) return null; byte[] b = new byte[sz]; return GetSystemFirmwareTable(0x52534D42, 0, b, sz) == sz ? ParseSmbiosSystemUuid(b) : null; } catch { return null; } }
     private static string? ReadMachineGuid() { try { IntPtr hk = new(unchecked((int)0x80000002)); uint sz = 0; if (RegGetValueW(hk, @"SOFTWARE\Microsoft\Cryptography", "MachineGuid", 0x10002, out _, null, ref sz) != 0 || sz is 0 or > 4096) return null; char[] buf = new char[(sz + 1) / 2]; return RegGetValueW(hk, @"SOFTWARE\Microsoft\Cryptography", "MachineGuid", 0x10002, out _, buf, ref sz) == 0 ? new string(buf, 0, (int)Math.Min(buf.Length, sz / 2)).TrimEnd('\0').Trim() : null; } catch { return null; } }
 
@@ -75,7 +83,11 @@ public static class DeepAiMachine
 }
 
 public sealed record DeepAiCredentials(string ApiKey, string Username, bool IsPro) { public void Apply(Account a) { a.AccessToken = ApiKey; a.Login = Username; a.RefreshToken = ""; a.TokenExpiresAt = 0; } }
+// SupportsImages is null when the catalog entry has no input list; only an explicit list
+// without "image" blocks images locally. Premier marks a paid model when no price is given.
 public sealed record DeepAiModel(string Id, string Name, int? ContextWindow = null, int? MaxOutputTokens = null, string? Api = null, string? TheosPerRequest = null, bool SupportsReasoning = false, bool? SupportsImages = null, bool Premier = false) { public bool IsResponsesOnly => string.Equals(Api, "openai-responses", StringComparison.OrdinalIgnoreCase); public ModelCost Cost => ModelCosts.FromTheos(TheosPerRequest, Premier); public bool IsFree => Cost == ModelCost.Free; public string? Tier => IsFree ? "免费" : !string.IsNullOrWhiteSpace(TheosPerRequest) ? $"{TheosPerRequest} Theos/次" : Premier ? "付费" : null; }
+// /theos reports the lane the upstream currently serves; a different value (LaneDrift) means the
+// next upstream raise may reject this build with 426.
 public sealed record DeepAiBalance(decimal Balance, decimal Granted, string? RefreshAt, int? LaneVersion, DateTimeOffset CheckedAt) { public bool LaneDrift => LaneVersion is int l && l.ToString(CultureInfo.InvariantCulture) != DeepAiProduct.LaneVersion; }
 internal sealed record DeepAiErrorDetails(UpstreamException Exception, string Code, bool BodyRejected);
 
@@ -89,6 +101,7 @@ internal static class DeepAiHttp
         try { raw = Encoding.UTF8.GetString(await ReadBytesAsync(resp, MaxJsonBytes, "DeepAI Code 上游响应过大。", ct)); } catch (UpstreamException) { }
         try { using var doc = JsonDocument.Parse(raw); var r = doc.RootElement; if (Prop(r, "error", JsonValueKind.Object, out var err)) { code = Text(err, "code"); msg = Text(err, "message"); } if (code.Length == 0) code = Text(r, "code"); if (msg.Length == 0) msg = Text(r, "message"); } catch (JsonException) { }
         int st = (int)resp.StatusCode; string lower = (msg.Length > 0 ? msg : raw).ToLowerInvariant();
+        // Besides the two known texts, a bare 400 invalid_request_error is also a body-shape rejection.
         bool rej = st == 400 && (lower.Contains("not one deepai code sends") || lower.Contains("cannot be accepted") || string.Equals(code.Trim(), "invalid_request_error", StringComparison.OrdinalIgnoreCase));
         return new(MapFailure(st, code, rej), code, rej);
     }
@@ -96,6 +109,8 @@ internal static class DeepAiHttp
     internal static UpstreamException MapFailure(int status, string code, bool bodyRejected = false) => (status, (code ?? "").Trim().ToLowerInvariant()) switch
     {
         (426, _) or (_, "lane_version_unsupported") => new(426, $"DeepAI Code 上游已不再接受本程序的协议车道 {DeepAiProduct.LaneVersion}（426），请更新 EveProxy 后重试。"),
+        // Exit-IP / VPN block is network-level, not a revoked API key; map to 403 so the
+        // local gateway does not permanently mark the saved credential invalid.
         (_, "not_available") => new(403, "DeepAI Code 当前出口网络被上游判定为不可用或 VPN（not_available），账号本身未失效；请更换代理节点或出口后重试。", exitBlocked: true),
         (401, _) or (_, "auth_required" or "invalid_api_key") => new(401, "DeepAI Code 授权已失效或 Api-Key 无效，请重新登录或更新 Api-Key。"),
         (_, "email_unverified") => new(403, "DeepAI 账号邮箱尚未验证（email_unverified），请先完成官方邮箱验证。"),

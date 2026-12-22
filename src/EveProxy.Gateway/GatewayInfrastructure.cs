@@ -27,6 +27,9 @@ public interface ILocalGateway : IAsyncDisposable
     JsonElement Status(string resource);
 }
 
+// Inner keeps the transport failure behind a "connection failed" answer, so a caller can tell a
+// network that is not up yet from an upstream that answered with an error.
+// ExitBlocked: the upstream refused the exit network (IP judged as VPN or region), not the account.
 public class UpstreamException(int status, string message, bool exitBlocked = false, Exception? inner = null) : Exception(message, inner)
 {
     public int Status { get; } = status;
@@ -36,6 +39,8 @@ public class UpstreamException(int status, string message, bool exitBlocked = fa
 public static class GatewayHttp
 {
     internal const int MaxJsonBytes = 4 * 1024 * 1024;
+    // Base64 images make bodies large: the default encoder would write each '+' of
+    // base64 as \u002B; the upstream reads plain JSON, not HTML.
     internal static readonly JsonSerializerOptions UpstreamJson = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     internal static readonly JsonWriterOptions UpstreamWriter = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     internal static readonly MediaTypeHeaderValue JsonUtf8 = new("application/json") { CharSet = "utf-8" };
@@ -50,9 +55,15 @@ public static class GatewayHttp
         return client;
     }
 
+    // Automatic starts retry only what a network or local proxy coming up later can cure: a connection
+    // that could not be made, or an exit network the upstream refused (DeepAI Code not_available while
+    // the proxy is not up yet). Authorization, protocol, port and validation errors would fail the same
+    // way again, and the DeepSeek engine exiting is left alone because repeated logins can trip account checks.
+    // An HttpRequestException carrying a 4xx status (EnsureSuccessStatusCode) is an answer, not a transport failure.
     public static bool IsTransientStartFailure(Exception error) => error is UpstreamException { ExitBlocked: true } || (error is UpstreamException u ? u.InnerException : error) is HttpRequestException t && (t.StatusCode is null || (int)t.StatusCode >= 500);
     internal static ReadOnlyMemory<byte> SerializeJson(JsonObject body, int hint = 512) { var w = new ArrayBufferWriter<byte>(Math.Clamp(hint, 256, 32 * 1024 * 1024)); using (var j = new Utf8JsonWriter(w, UpstreamWriter)) body.WriteTo(j); return w.WrittenMemory; }
     internal static HttpContent JsonBody(ReadOnlyMemory<byte> payload) { var c = new ReadOnlyMemoryContent(payload); c.Headers.ContentType = JsonUtf8; return c; }
+    // The protocol layer already asks for a stream; only another caller's request needs a copy.
     internal static JsonObject StreamBody(JsonObject req) { if (req["stream"] is JsonValue v && v.TryGetValue<bool>(out bool s) && s) return req; var b = (JsonObject)req.DeepClone(); b["stream"] = true; return b; }
     internal static string? Str(JsonNode? n) => n is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
     internal static string ReqStr(JsonNode? n, string msg) => Str(n) ?? throw new ArgumentException(msg);
@@ -79,6 +90,8 @@ public static class GatewayHttp
 
     internal static JsonDocument ParseDoc(ReadOnlyMemory<byte> utf8, string error) { try { var d = JsonDocument.Parse(utf8); if (d.RootElement.ValueKind == JsonValueKind.Object) return d; d.Dispose(); } catch (Exception ex) when (ex is JsonException or InvalidOperationException) { } throw new UpstreamException(502, error); }
 
+    // Date-only and unzoned upstream timestamps are Beijing wall-clock time; constructing
+    // the offset explicitly keeps the computer's own zone out of it.
     internal static bool TryParseBeijingDate(string text, out DateTimeOffset value, TimeSpan? defaultOffset = null)
     {
         value = default; string s = text.Trim(); if (s.Length == 0) return false;
@@ -103,6 +116,8 @@ internal sealed class TokenGate<T>(Func<bool> isValid, Func<CancellationToken, T
     private void Save(T tokens) { unsaved = tokens; try { persist?.Invoke(tokens); unsaved = null; } catch { throw new UpstreamException(503, saveError); } }
 }
 
+// Only a single line or frame is capped. The whole stream is not: long reasoning arrives as many tiny
+// deltas in large envelopes, and the gateway's request timeout already ends a stream that never stops.
 internal struct SseDecoder(int maxBytes, string lineErr, string frameErr)
 {
     private ArrayBufferWriter<byte>? line, data; private ReadOnlyMemory<byte> single; private bool clearData;
@@ -189,6 +204,7 @@ internal static class GatewayHost
     public static WebApplication BuildLoopbackServer(int port, RequestDelegate handler, long maxRequestBodySize = 1024 * 1024)
     {
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [], ContentRootPath = AppContext.BaseDirectory });
+        // Never log request bodies, auth headers, or upstream credentials.
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(options => { options.Listen(IPAddress.Loopback, port); options.AddServerHeader = false; options.Limits.MaxRequestBodySize = maxRequestBodySize; if (maxRequestBodySize > 0) { options.Limits.MaxConcurrentConnections = 32; options.Limits.RequestHeadersTimeout = TimeSpan.FromSeconds(10); } });
         var app = builder.Build(); app.Run(handler); return app;
@@ -228,5 +244,6 @@ internal static class GatewayHost
     public static string ErrorMessage(Exception ex, string label, bool acquired, string? timeoutMsg = null, string? netErr = null) => ex switch { UpstreamException or ArgumentException => ex.Message, OperationCanceledException => timeoutMsg ?? (acquired ? $"{label} 上游请求超时。" : $"{label} 排队或读取请求超时。"), JsonException or InvalidOperationException or KeyNotFoundException or FormatException => "请求字段或 JSON 格式无效。", BadHttpRequestException => $"请求体无效或超过 {GatewayImages.MaxRequestBytes / 1024 / 1024} MB。", _ => netErr ?? $"{label} 连接失败，请检查网络。" };
     public static async Task WriteSafeErrorAsync(HttpContext ctx, string errorType, int status, string message) { try { await OpenAiSse.WriteErrorAsync(ctx, status, errorType, message, ctx.RequestAborted); } catch (Exception f) when (f is IOException or OperationCanceledException) { } }
     public static JsonElement FormatStatus(string resource, int total, int success, int failed, int idle, int busy, int error, int invalid, int blocked = 0) => resource switch { "stats" => JsonSerializer.SerializeToElement(new { total_requests = total, success_requests = success, failed_requests = failed }), "status" => JsonSerializer.SerializeToElement(new { idle, busy, error, invalid, blocked }), _ => throw new ArgumentException("不支持的状态资源。") };
+    // state: 0 idle, 1 busy, 2 error, 3 invalid credentials, 4 exit network refused upstream.
     public static JsonElement FormatSingleSlotStatus(string resource, int total, int success, int failed, int state) => FormatStatus(resource, total, success, failed, state == 0 ? 1 : 0, state == 1 ? 1 : 0, state == 2 ? 1 : 0, state == 3 ? 1 : 0, state == 4 ? 1 : 0);
 }

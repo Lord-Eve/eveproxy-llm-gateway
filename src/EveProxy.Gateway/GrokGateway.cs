@@ -47,7 +47,9 @@ public sealed class GrokGateway : ILocalGateway
             if (Volatile.Read(ref state) == 3) { await OpenAiSse.WriteErrorAsync(context, 503, "grok_error", "Grok 授权或订阅资格已被拒绝，请停止服务并重新登录或选择有权限的模型。", cancellation.Token); return; }
             if (Interlocked.Increment(ref waiting) > 8) { Interlocked.Decrement(ref waiting); await OpenAiSse.WriteErrorAsync(context, 429, "grok_error", "Grok 请求队列已满。", cancellation.Token); return; }
             try { await gate.WaitAsync(cancellation.Token); acquired = true; } finally { Interlocked.Decrement(ref waiting); }
+            // Re-check after acquiring the gate: a concurrent request may have invalidated the slot while we waited.
             if (Volatile.Read(ref state) == 3) { await OpenAiSse.WriteErrorAsync(context, 503, "grok_error", "Grok 授权或订阅资格已被拒绝，请停止服务并重新登录或选择有权限的模型。", cancellation.Token); return; }
+            // Conversion and replay cache access are serialized with upstream requests.
             var request = native ? GrokProtocol.Native(input) : GrokProtocol.Chat(input, client.Replay);
             if (!GatewayHost.TryConsumeHourlyQuota(requests, settings.HourlyQuota)) { await OpenAiSse.WriteErrorAsync(context, 429, "grok_error", "已达到本机每账号每小时请求上限。", cancellation.Token); return; }
             Interlocked.Increment(ref total); counted = true; Volatile.Write(ref state, 1);

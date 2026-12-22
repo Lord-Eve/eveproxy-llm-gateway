@@ -21,6 +21,7 @@ public sealed class DeepAiLoginInput : OAuthCodeInput
     internal void Reject() => Fail("DeepAI Code 登录未获授权，请重试。");
 }
 
+// Browser OAuth + PKCE (RFC 8252 loopback callback) matching DeepAI Code 0.3.45-0.3.56.
 public sealed class DeepAiOAuth(HttpClient http, DeepAiProduct? product = null, int callbackPort = 0, TimeSpan? retryBaseDelay = null)
 {
     private static readonly Regex IdPattern = new("^[1-9][0-9]{0,19}$", RegexOptions.CultureInvariant), LegacyPattern = new("^[a-f0-9]{64}$", RegexOptions.CultureInvariant);
@@ -67,6 +68,7 @@ public sealed class DeepAiOAuth(HttpClient http, DeepAiProduct? product = null, 
     public async Task<DeepAiCredentials> LoginAsync(Func<Uri, Task> openBrowser, CancellationToken ct, Action<DeepAiLoginInput>? codeReady = null)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct); timeout.CancelAfter(TimeSpan.FromMinutes(5));
+        // DeepAI rejects short state values (< 64 hex) with 400 Invalid desktop sign-in request.
         string state = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant(), verifier = LoopbackOAuth.Base64Url(RandomNumberGenerator.GetBytes(32)), challenge = Challenge(verifier);
         using var input = new DeepAiLoginInput(timeout.Token, state);
         return await LoopbackOAuth.RunCallbackServerAsync(callbackPort, "/auth-callback", state, "Invalid sign-in callback.", "DeepAI Code 登录回调已收到，请返回 EveProxy。此页面可关闭。",

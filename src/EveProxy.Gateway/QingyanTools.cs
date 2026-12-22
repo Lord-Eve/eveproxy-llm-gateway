@@ -2,12 +2,16 @@ namespace EveProxy.Gateway;
 
 public sealed record QingyanToolCall(string Id, string Name, string Arguments);
 
+// Prompt-based function calling for the web channel. Tools are executed only by the API client.
 public sealed class QingyanTools
 {
     private const string Open = "[function_calls]", Close = "[/function_calls]";
+    // Undo cosmetic changes the web page or model makes to the markers: escaped or full-width
+    // brackets, full-width colons, spacing and Markdown code fences. Argument JSON is left as is.
     private static readonly Regex Marker = new(@"\\?[\[【［]\s*(?<close>/)?\s*(?:(?<block>function\\?_calls)|call\s*(?:[:：]\s*(?<name>[A-Za-z0-9_\\-]{1,80}?))?)\s*\\?[\]】］]", RegexOptions.CultureInvariant);
     private static readonly Regex Fence = new(@"^[ \t]*```[A-Za-z0-9_-]*[ \t]*\r?$\n?", RegexOptions.Multiline | RegexOptions.CultureInvariant);
     private readonly Dictionary<string, JsonElement> tools = new(StringComparer.Ordinal);
+    // Per message: role, canonical form for continuation keys, and the tagged transcript segment.
     private readonly List<(string Role, string Canonical, string Segment)> entries = [];
     private string choice = "auto", forcedName = ""; private bool parallel = true;
 
@@ -15,8 +19,12 @@ public sealed class QingyanTools
     public string Prompt { get; private set; } = "";
     public int Count => entries.Count;
     public string Role(int index) => entries[index].Role;
+    // Identifies "this tool catalog plus the first count messages", so a later request extending
+    // the same history can continue the upstream conversation instead of resending everything.
     public string Key(int count) => Hash(entries.Take(count).Select(e => e.Canonical));
     public string ReplyKey(string reply, IReadOnlyList<QingyanToolCall> calls) => Hash(entries.Select(e => e.Canonical).Append(Canonical("assistant", calls.Count > 0 ? "" : reply, string.Concat(calls.Select(c => CallText(c.Name, c.Arguments))))));
+    // A reply that cannot become a tool block may be streamed before it is complete.
+    // Escaped, full-width or fenced markers are only recognisable once they are complete.
     internal bool StreamsAsText(StringBuilder replySoFar) => !Enabled || StreamsAsText(replySoFar.ToString(0, Math.Min(replySoFar.Length, 64)));
     public bool StreamsAsText(string replySoFar) { if (!Enabled) return true; if (choice == "required") return false; string s = Normalize(replySoFar); return s.Length > 0 && !Open.StartsWith(s.Length > Open.Length ? s[..Open.Length] : s, StringComparison.Ordinal) && !("\\【［`".Contains(s[0]) && s.Length < 32); }
     private static string Canonical(string role, string text, string calls) => role + "\u0001" + text.Trim() + "\u0001" + calls;
@@ -26,6 +34,7 @@ public sealed class QingyanTools
     private static bool ValidId(string v) => v.Length is > 0 and <= 128 && v.All(c => c is >= '!' and <= '~' && c is not ('[' or ']'));
     private static UpstreamException Fail(string msg) => new(502, msg);
 
+    // Only the messages after a continued conversation's last assistant reply.
     public string Continuation(int from)
     {
         if (from == entries.Count - 1 && entries[from].Role == "user" && !Enabled) return entries[from].Segment[(entries[from].Segment.IndexOf('\n') + 1)..].TrimEnd('\n');
@@ -100,6 +109,7 @@ public sealed class QingyanTools
         if (!Enabled) return [];
         string text = Normalize(reply);
         if (!text.StartsWith(Open, StringComparison.Ordinal)) return choice == "required" || text.Contains(Open, StringComparison.Ordinal) || text.Contains("[call:", StringComparison.Ordinal) || text.Contains(Close, StringComparison.Ordinal) ? throw Fail("清言未按要求返回完整工具调用块，请重试或切换模型通道。") : [];
+        // A block whose last call is complete but whose closing tag is missing is still unambiguous.
         if (!text.EndsWith(Close, StringComparison.Ordinal) && text.EndsWith("[/call]", StringComparison.Ordinal)) text += Close;
         if (!text.EndsWith(Close, StringComparison.Ordinal)) throw Fail("清言工具调用块不完整，未发送给客户端执行。");
         var calls = new List<QingyanToolCall>(); var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -113,6 +123,7 @@ public sealed class QingyanTools
         }
         int pos = Open.Length, end = text.Length - Close.Length; void Skip() { while (pos < end && char.IsWhiteSpace(text[pos])) pos++; }
         Skip();
+        // Models often write the familiar JSON shape inside the block instead of [call:...] pairs.
         if (pos < end && (text[pos] == '{' || text[pos] == '[' && !text.AsSpan(pos, end - pos).StartsWith("[call:", StringComparison.Ordinal)))
         { try { using var json = JsonDocument.Parse(text[pos..end]); foreach (var it in json.RootElement.ValueKind == JsonValueKind.Array ? json.RootElement.EnumerateArray().ToArray() : [json.RootElement]) Add(JsonCall(it, out var a), a); } catch (JsonException) { throw Fail("清言返回了无效的工具调用 JSON，未发送给客户端执行。"); } }
         else while (pos < end)
@@ -126,6 +137,7 @@ public sealed class QingyanTools
         return calls.Count > 0 ? calls : throw Fail("清言返回了空工具调用块。");
     }
 
+    // {"name":..,"arguments":{..} or "{..}"}, also nested under "function"; "parameters"/"args" accepted.
     private static string JsonCall(JsonElement item, out JsonElement args)
     {
         if (Prop(item, "function", JsonValueKind.Object, out var inner)) item = inner;
@@ -144,6 +156,7 @@ public sealed class QingyanTools
         throw Fail("清言工具参数 JSON 不完整，未执行。");
     }
 
+    // Validate the JSON Schema subset commonly emitted by MCP tools, without coercing or repairing args.
     private static bool Matches(JsonElement val, JsonElement schema, int depth = 0)
     {
         if (depth > 32) return false; if (schema.ValueKind is JsonValueKind.True or JsonValueKind.False) return schema.ValueKind == JsonValueKind.True; if (schema.ValueKind != JsonValueKind.Object) return false;

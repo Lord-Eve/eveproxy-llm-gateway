@@ -24,6 +24,7 @@ public sealed class GrokReplayCache
 
 public static class GrokProtocol
 {
+    // Preset catalog from Cherry Studio v2.1.6, not a guarantee of an account's entitlement.
     public static readonly string[] Models = ["grok-build", "grok-4.7", "grok-4.5", "grok-4.20-0309-reasoning", "grok-composer-2.5-fast"];
     public static bool Streaming(JsonElement input) => OpenAiProtocol.Streaming(input);
     internal static string Arguments(string v) => OpenAiProtocol.CheckArguments(v, canonicalize: true);
@@ -36,6 +37,7 @@ public static class GrokProtocol
         Arg(!input.TryGetProperty("functions", out _) && !input.TryGetProperty("function_call", out _), "请使用 tools/tool_choice 工具协议。");
         Arg(!input.TryGetProperty("n", out var n) || n.TryGetInt32(out int num) && num == 1, "Grok 每次仅支持一个回答。");
         Arg(Prop(input, "messages", JsonValueKind.Array, out var messages) && messages.GetArrayLength() > 0, "messages 不能为空。");
+        // Hoist instructions before computing replay keys; caller history must match the original request.
         var instructions = new List<string>(); foreach (var m in messages.EnumerateArray()) if (m.ValueKind == JsonValueKind.Object && m.TryGetProperty("role", out var r) && r.ToString() is "system" or "developer") instructions.Add(Content(m));
         if (instructions.Count > 0) req["instructions"] = string.Join("\n\n", instructions);
         var turns = (JsonArray)req["input"]!; HashSet<string>? pending = null, allIds = null;

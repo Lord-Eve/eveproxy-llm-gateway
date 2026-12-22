@@ -18,28 +18,36 @@ public sealed class BuddyGateway : ILocalGateway
     private int cursor, total, success, failed, waiting;
     private DateTimeOffset pausedUntil;
     public bool IsRunning => app != null && !lifetime.IsCancellationRequested;
+    // 6004 without a readable reset time, and the pause after 11140, as the work order sets them.
     public static readonly TimeSpan DefaultCooldown = TimeSpan.FromHours(1), RestrictionPause = TimeSpan.FromMinutes(30);
 
+    // restrict receives the id of an account the upstream restricted (11140); the caller disables it and saves that.
     public BuddyGateway(Settings settings, Action<string, BuddyTokens>? persist = null, Action<string>? log = null, HttpMessageHandler? handler = null, TimeSpan? requestTimeout = null, TimeSpan? queueTimeout = null, Action<string>? restrict = null, Func<DateTimeOffset>? clock = null, TimeSpan? busyWaitCap = null)
     {
         settings.Validate(); Arg(settings.Provider is Providers.CodeBuddy or Providers.WorkBuddy, "Buddy 服务需要选择 CodeBuddy 国内版或 WorkBuddy 国际版。");
         this.settings = settings.Clone(); this.restrict = restrict; this.clock = clock ?? (() => DateTimeOffset.UtcNow);
+        // Upstream wording reaches the log (6004, 14003, 11140, 11128); it passes the same redaction as
+        // engine logs. The accounts are this gateway's own copies, so rotated tokens are redacted too.
         this.log = log == null ? null : line => log(LogRedactor.Redact(line, this.settings, ""));
         this.requestTimeout = requestTimeout ?? TimeSpan.FromMinutes(3); this.queueTimeout = queueTimeout ?? TimeSpan.FromMinutes(3); this.busyWaitCap = busyWaitCap ?? TimeSpan.FromSeconds(60);
         GatewayHost.ValidateTimeouts(this.requestTimeout, this.queueTimeout);
         http = CreateClient(settings.ProxyUrl, TimeSpan.FromMinutes(3), handler);
+        // Validate() allows several enabled accounts only with the pool on; without it this is the one account.
         slots = this.settings.Accounts.Where(a => a.Provider == settings.Provider && a.Enabled).Select(a => new Slot(new BuddyClient(http, a, persist))).ToArray();
     }
 
     public async Task StartAsync(CancellationToken cancellation = default)
     {
         if (app != null || lifetime.IsCancellationRequested) throw new InvalidOperationException("Buddy 服务已启动或已停止，请重新创建服务。");
+        // Base64 images need a larger body than the 1 MB used by text-only gateways.
         app = GatewayHost.BuildLoopbackServer(settings.Port, HandleAsync, BuddyProtocol.MaxRequestBytes);
         try
         {
             await app.StartAsync(cancellation);
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation, lifetime.Token);
             UpstreamException? refused = null;
+            // The catalog comes from the first account whose authorization works; the others are refreshed on use.
+            // An account whose authorization was refused is set aside; any other failure stops the start.
             foreach (var slot in slots)
                 try { await slot.Client.EnsureAccessAsync(linked.Token); models = await slot.Client.FetchModelsAsync(linked.Token); break; }
                 catch (UpstreamException ex) when (ex.Status == 401 && slots.Length > 1) { refused = ex; slot.Invalid = true; log?.Invoke($"账号「{slot.Client.Account.Name}」授权已失效，号池跳过该账号。"); }
@@ -52,7 +60,9 @@ public sealed class BuddyGateway : ILocalGateway
     }
 
     public JsonElement Status(string resource) { int idle = 0, busy = 0, error = 0, invalid = 0; lock (poolLock) foreach (var s in slots) if (s.Invalid || s.Restricted) invalid++; else if (s.State == 1) busy++; else if (s.State == 2) error++; else idle++; return GatewayHost.FormatStatus(resource, Volatile.Read(ref total), Volatile.Read(ref success), Volatile.Read(ref failed), idle, busy, error, invalid); }
+    // The first account's balance, as before the pool; the desktop queries other accounts itself.
     public Task<BuddyBalance> BalanceAsync(CancellationToken ct = default) => slots[0].Client.FetchBalanceAsync(ct);
+    // Per-account state for the account list: available, cooling for some models, restricted or refused authorization.
     public BuddyPoolSnapshot Snapshot() { var now = clock(); lock (poolLock) return new(pausedUntil > now ? pausedUntil : null, slots.Select(s => new BuddyAccountStatus(s.Client.Account.Id, s.Restricted ? BuddyAccountState.Restricted : s.Invalid ? BuddyAccountState.Invalid : s.Cooldowns.Values.Any(u => u > now) ? BuddyAccountState.Cooling : BuddyAccountState.Available, s.Cooldowns.Where(p => p.Value > now).OrderBy(p => p.Value).Select(p => new BuddyCooldown(p.Key, p.Value)).ToArray())).ToArray()); }
 
     private async Task HandleAsync(HttpContext context)
@@ -64,15 +74,22 @@ public sealed class BuddyGateway : ILocalGateway
             if (!await GatewayHost.CheckLocalAccessAsync(context, settings.ApiKey, ready, "Buddy 服务尚未就绪。", "buddy_error", cancellation.Token)) return;
             var (handled, responses) = await GatewayHost.TryRouteAsync(context, modelsJson, true, "buddy_error", cancellation.Token);
             if (handled) return;
+            // The queue slot is taken before the body is read: a request that would be turned
+            // away does not pay for parsing first, and at most 8 bodies of up to 32 MB are held
+            // here besides the one running upstream.
             if (Interlocked.Increment(ref waiting) > 8) { Interlocked.Decrement(ref waiting); await OpenAiSse.WriteErrorAsync(context, 429, "buddy_error", "Buddy 请求队列已满。", cancellation.Token); return; }
             queued = true; int hint = (int)Math.Min((context.Request.ContentLength ?? 512) + 256, GatewayImages.MaxRequestBytes);
             var input = await OpenAiProtocol.ParseBodyAsync(context, cancellation.Token);
             bool stream = OpenAiProtocol.Streaming(input), includeUsage = OpenAiSse.RequestsStreamUsage(input);
             var request = responses ? BuddyProtocol.Responses(input, models) : BuddyProtocol.Chat(input, models);
             await gate.WaitAsync(cancellation.Token); acquired = true; Interlocked.Decrement(ref waiting); queued = false;
+            // Queuing must not consume the upstream request's execution window.
             cancellation.Token.ThrowIfCancellationRequested(); cancellation.CancelAfter(requestTimeout);
             string model = request["model"]!.ToString(); var bridge = new SseBridge(context, stream, responses, model, cancellation.Token);
             Slot? pinned = null; bool waitedBusy = false; HashSet<Slot>? tried = null;
+            // Each pass either ends the request or sets an account aside (6004 cools it for this model and records
+            // it in tried), apart from one wait on 14003 with the same account, so the loop is strictly bounded by
+            // the number of accounts even if wall-clock time advances past an earlier account's resetAt.
             while (true)
             {
                 var slot = Take(model, pinned, tried);
@@ -105,6 +122,7 @@ public sealed class BuddyGateway : ILocalGateway
         finally { if (queued) Interlocked.Decrement(ref waiting); if (acquired) gate.Release(); }
     }
 
+    // Chooses the account for one upstream attempt and takes its hourly allowance, or refuses the request.
     private Slot Take(string model, Slot? pinned, HashSet<Slot>? tried)
     {
         var now = clock(); string name = settings.ProviderName;
@@ -119,7 +137,9 @@ public sealed class BuddyGateway : ILocalGateway
                 if (slot.Invalid || slot.Restricted) continue;
                 if (pinned == null && tried != null && tried.Contains(slot)) { cooling = true; if (slot.Cooldowns.TryGetValue(model, out var tu) && tu > now) earliest = earliest is { } e && e < tu ? e : tu; continue; }
                 if (slot.Cooldowns.TryGetValue(model, out var until)) { if (until > now) { cooling = true; earliest = earliest is { } e && e < until ? e : until; continue; } slot.Cooldowns.Remove(model); }
+                // A 14003 retry on the same account belongs to the request already counted against its hour.
                 if (pinned == null && !GatewayHost.TryConsumeHourlyQuota(slot.Requests, settings.HourlyQuota)) { capped = true; var free = slot.Requests.Peek().AddHours(1); earliest = earliest is { } e && e < free ? e : free; continue; }
+                // Sticky: stay on this account until it cools down. Round robin: the next request starts after it.
                 int idx = Array.IndexOf(slots, slot); cursor = settings.BuddyRoundRobin ? (idx + 1) % slots.Length : idx; return slot;
             }
             if (!cooling) throw new PoolRefusal(429, "已达到本机每账号每小时请求上限。", earliest);
@@ -128,6 +148,7 @@ public sealed class BuddyGateway : ILocalGateway
         }
     }
 
+    // Bookkeeping for a refusal the pool acts on; true when the same request may be sent again.
     private bool React(Slot slot, string model, BuddyUpstreamException r)
     {
         var now = clock(); var acc = slot.Client.Account;
@@ -137,7 +158,9 @@ public sealed class BuddyGateway : ILocalGateway
         return false;
     }
 
+    // Local wall clock for messages and the account list: HH:mm today, MM-dd HH:mm on another day.
     public static string FormatLocal(DateTimeOffset at) { var l = at.ToLocalTime(); return l.Date == DateTimeOffset.Now.Date ? l.ToString("HH:mm", CultureInfo.InvariantCulture) : l.ToString("MM-dd HH:mm", CultureInfo.InvariantCulture); }
+    // State: 0 idle, 1 busy, 2 last request failed.
     private sealed class Slot(BuddyClient client) { public BuddyClient Client { get; } = client; public Queue<DateTimeOffset> Requests { get; } = new(); public Dictionary<string, DateTimeOffset> Cooldowns { get; } = new(StringComparer.Ordinal); public bool Invalid, Restricted; public int State; }
     private sealed class PoolRefusal(int status, string message, DateTimeOffset? retryAt) : UpstreamException(status, message) { public DateTimeOffset? RetryAt { get; } = retryAt; }
     public async ValueTask DisposeAsync() { ready = false; lifetime.Cancel(); try { await GatewayHost.StopServerAsync(app); } finally { app = null; http.Dispose(); } }

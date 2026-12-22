@@ -19,6 +19,8 @@ public sealed class BuddyClient
         {
             await EnsureAccessAsync(ct, i == 1); using var req = create(); HttpResponseMessage resp;
             try { resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct); } catch (HttpRequestException ex) { throw new UpstreamException(502, product.Name + "上游连接失败，请检查网络。", inner: ex); }
+            // A rejected authorization header precedes any response stream. Never replay
+            // a chat after a transport failure, 403, 429, or after receiving SSE data.
             if (resp.StatusCode == HttpStatusCode.Unauthorized && i == 0) { resp.Dispose(); continue; }
             return resp;
         }
@@ -28,11 +30,15 @@ public sealed class BuddyClient
     public async Task<IReadOnlyList<BuddyModel>> FetchModelsAsync(CancellationToken ct)
     {
         var models = new Dictionary<string, BuddyModel>(StringComparer.Ordinal); UpstreamException? failure = null;
+        // The catalogs are complementary. The scoped catalog has more complete
+        // metadata; /v3/config also contains active model variants absent there.
         foreach (string path in new[] { "/console/enterprises/personal/models", "/v3/config" })
             try
             {
                 using var resp = await SendAsync(() => product.Request(HttpMethod.Get, path, Account), ct); if (!resp.IsSuccessStatusCode) throw await BuddyHttp.ErrorAsync(product, resp, ct);
                 using var json = await BuddyHttp.ReadJsonAsync(resp, ct); int code = BuddyHttp.Code(json.RootElement); if (code != 0) throw BuddyHttp.Failure(product, (int)resp.StatusCode, code);
+                // Only /v3/config carries plan tiers; keep the richer first entry but adopt
+                // its tier and any image capability the first catalog left unstated.
                 foreach (var m in ParseModels(json.RootElement)) if (!models.TryAdd(m.Id, m)) { var k = models[m.Id]; models[m.Id] = k with { Tier = k.Tier ?? m.Tier, SupportsImages = k.SupportsImages ?? m.SupportsImages }; }
             }
             catch (UpstreamException ex) when (ex.Status is not (401 or 503)) { failure = ex; }
@@ -49,6 +55,8 @@ public sealed class BuddyClient
         if (Prop(data, "agents", JsonValueKind.Array, out var agents)) foreach (string pref in new[] { "cli", "craft" }) if (Prop(agents.EnumerateArray().FirstOrDefault(a => Text(a, "name") == pref), "models", JsonValueKind.Array, out var refs)) { ordered.AddRange(refs.EnumerateArray().Where(v => v.ValueKind == JsonValueKind.String).Select(v => v.GetString()!)); break; }
         ordered.AddRange(meta.Keys);
         if (Prop(data, "productFeaturesConfig", JsonValueKind.Object, out var feat) && Prop(feat, "ModelTrialBanner", JsonValueKind.Object, out var tr) && Prop(tr, "banners", JsonValueKind.Array, out var bs)) ordered.AddRange(bs.EnumerateArray().Select(v => Text(v, "targetModelId")));
+        // The catalog is not filtered by plan: modelTiers labels the models a plan gates
+        // ("Pro Only" internationally, refused with 11158 on free accounts).
         var tiers = new Dictionary<string, (int P, string L)>(StringComparer.Ordinal);
         if (Prop(data, "modelTiers", JsonValueKind.Array, out var tl)) foreach (var t in tl.EnumerateArray())
         {
@@ -98,6 +106,7 @@ public sealed class BuddyClient
 
     private async Task<HttpResponseMessage> OpenChatAsync(JsonObject request, int sizeHint, CancellationToken ct)
     {
+        // The upstream body is written once as UTF-8 and reused if a 401 forces a retry.
         var body = StreamBody(request); var content = SerializeJson(body, sizeHint); string? model = Str(body["model"]); string conv = Guid.NewGuid().ToString("N");
         var resp = await SendAsync(() => { var m = product.Request(HttpMethod.Post, "/v2/chat/completions", Account, false, model); m.Headers.Accept.Add(SseAccept); m.Headers.TryAddWithoutValidation("X-Agent-Purpose", "conversation"); m.Headers.TryAddWithoutValidation("X-Conversation-ID", conv); m.Headers.TryAddWithoutValidation("X-Conversation-Request-ID", conv); m.Headers.TryAddWithoutValidation("X-Conversation-Message-ID", Guid.NewGuid().ToString("N")); m.Content = JsonBody(content); return m; }, ct);
         if (!resp.IsSuccessStatusCode) { using (resp) throw await BuddyHttp.ErrorAsync(product, resp, ct); }
@@ -111,6 +120,8 @@ public sealed class BuddyClient
         var response = await OpenChatAsync(request, sizeHint, ct);
         try
         {
+            // Some refusals (6004, 14003, 11140, 11128) arrive as an HTTP 200 JSON envelope instead of a stream,
+            // with the code either at the top level or nested under "error".
             if (string.Equals(response.Content.Headers.ContentType?.MediaType, "application/json", StringComparison.OrdinalIgnoreCase)) { using var envelope = await BuddyHttp.ReadJsonAsync(response, ct); var detail = BuddyErrorDetail.Parse(envelope.RootElement); if (detail.Code != 0) throw BuddyHttp.Failure(product, (int)response.StatusCode, detail.Code, detail: detail); }
             if (!string.Equals(response.Content.Headers.ContentType?.MediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase)) throw new UpstreamException(502, product.Name + "未返回预期的对话事件流。");
             return response;

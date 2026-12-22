@@ -19,6 +19,7 @@ public static class DeepAiProtocol
 {
     private const string Provider = "DeepAI Code";
     private static readonly string[] ChatFields = ["model", "messages", "stream", "stream_options", "tools", "tool_choice", "parallel_tool_calls", "reasoning_effort", "thinking", "max_tokens", "max_completion_tokens", "temperature", "top_p", "stop", "n", "response_format", "web_search_options", "store", "seed", "prompt_cache_key"];
+    // Minimal desktop chat field subset used when upstream rejects an extended payload with 400.
     private static readonly string[] MinimalFields = ["model", "messages", "tools", "tool_choice", "parallel_tool_calls", "max_tokens", "max_completion_tokens", "temperature", "top_p", "stop", "stream", "store", "reasoning_effort"];
     public static bool Streaming(JsonElement input) => OpenAiProtocol.Streaming(input);
     internal static string Arguments(string v) => OpenAiProtocol.CheckArguments(v);
@@ -32,6 +33,8 @@ public static class DeepAiProtocol
     internal static JsonObject ResponsesToChat(JsonObject src, IReadOnlyList<DeepAiModel> cat) => OpenAiProtocol.ResponsesToChat(src, Opts(RequireModel(src, cat)));
     public static JsonObject NativeResponses(JsonElement input, IReadOnlyList<DeepAiModel> cat) => NativeResponses(OpenAiProtocol.Mutable(input), cat);
 
+    // Strips optional top-level extension fields (stream_options, seed, prompt_cache_key)
+    // and non-essential message properties (reasoning_content, name) for a one-shot 400 retry.
     public static JsonObject SanitizeDesktopChat(JsonObject body)
     {
         var clean = new JsonObject(); foreach (string k in MinimalFields) if (body[k] is JsonNode n) clean[k] = n.DeepClone();
@@ -52,9 +55,11 @@ public static class DeepAiProtocol
             for (int i = 0; i < turns.Count;)
             {
                 var turn = turns[i] as JsonObject ?? throw new ArgumentException("Responses input 项无效。"); string? type = turn["type"]?.ToString();
+                // Stateless store=false upstreams reject replayed reasoning items without encrypted_content.
                 if (type == "reasoning") { Arg((pending?.Count ?? 0) == 0, "请先回传上一轮全部工具结果。"); if (turn["summary"] != null) OpenAiProtocol.ExtractText(turn["summary"], "summary_text"); if (string.IsNullOrEmpty(Str(turn["encrypted_content"]))) { turns.RemoveAt(i); continue; } }
                 else if (type == "function_call") OpenAiProtocol.CheckToolCall(Str(turn["call_id"]) ?? "", Str(turn["name"]) ?? "", turn["arguments"], ref ids, ref pending);
                 else if (type == "function_call_output") { string cid = Str(turn["call_id"]) ?? ""; Arg(OpenAiProtocol.ValidId(cid) && (pending?.Remove(cid) ?? false), "tool_call_id 必须对应尚未回传的工具调用。"); Arg(turn["output"] != null, "工具结果缺少输出内容。"); OpenAiProtocol.ExtractText(turn["output"], "input_text", "text"); }
+                // input_image parts are forwarded as checked data URLs; nothing else is added.
                 else { Arg(type is null or "message", "Responses input 包含暂不支持的项目类型。"); Arg((pending?.Count ?? 0) == 0, "请先回传上一轮全部工具结果。"); string role = Str(turn["role"]) ?? ""; Arg(role is "user" or "assistant" or "system" or "developer", "不支持的消息角色。"); Arg(turn["content"] != null, "消息缺少文本内容。"); if (role == "user") turn["content"] = GatewayImages.ResponsesUserContent(turn["content"], Provider, true, info.SupportsImages, info.Id); else { string c = OpenAiProtocol.ExtractText(turn["content"], "input_text", "output_text", "text"); if (role is "system" or "developer") { if (!string.IsNullOrWhiteSpace(c)) instructions.Add(c); turns.RemoveAt(i); continue; } } }
                 i++;
             }
@@ -79,6 +84,8 @@ internal static class OpenAiProtocol
     internal static readonly string[] ResponseFields = ["model", "input", "instructions", "stream", "tools", "tool_choice", "parallel_tool_calls", "reasoning", "max_output_tokens", "temperature", "top_p", "store", "include", "text", "previous_response_id", "truncation"];
     public static bool Streaming(JsonElement e) => e.TryGetProperty("stream", out var v) && v.ValueKind != JsonValueKind.Null ? (v.ValueKind is JsonValueKind.True or JsonValueKind.False ? v.GetBoolean() : throw new ArgumentException("stream 应为布尔值。")) : false;
     public static bool Streaming(JsonObject o) => o["stream"] is JsonNode n ? (n is JsonValue v && v.TryGetValue<bool>(out bool b) ? b : throw new ArgumentException("stream 应为布尔值。")) : false;
+    // Deserializing from the element reads its UTF-8 bytes directly; GetRawText would first
+    // copy a request of up to 32 MB into a UTF-16 string twice that size.
     public static JsonObject Mutable(JsonElement e) => e.ValueKind == JsonValueKind.Object ? JsonSerializer.Deserialize<JsonObject>(e)! : throw new ArgumentException("请求应为 JSON 对象。");
     public static void CheckFields(JsonObject o, string[] allowed, string provider) { foreach (var f in o) Arg(allowed.Contains(f.Key, StringComparer.Ordinal), $"{provider} 适配暂不支持参数 {GatewayImages.SafeName(f.Key)}。"); }
     public static bool ValidName(string v) => Regex.IsMatch(v, "^[A-Za-z0-9_-]{1,64}$", RegexOptions.CultureInvariant);
@@ -128,6 +135,7 @@ internal static class OpenAiProtocol
         names = null;
         if (o["tools"] != null)
         {
+            // Some clients omit parameters for argument-free tools; an explicit schema must still be an object.
             var tools = o["tools"] as JsonArray ?? throw new ArgumentException("tools 应为数组。"); names = new(StringComparer.Ordinal);
             foreach (var t in tools) { Arg(t is JsonObject def && def["type"]?.ToString() == "function", nested ? "仅支持 function 工具，由客户端执行。" : "Responses 仅支持客户端 function 工具。"); var fn = nested ? ((JsonObject)t!)["function"] as JsonObject ?? throw new ArgumentException("仅支持 function 工具，由客户端执行。") : (JsonObject)t!; Arg(ValidName(Str(fn["name"]) ?? "") && names.Add(Str(fn["name"])!), "工具名无效或重复。"); fn["parameters"] ??= new JsonObject { ["type"] = "object", ["properties"] = new JsonObject() }; Arg(fn["parameters"] is JsonObject s && s["type"]?.ToString() == "object", "工具 parameters 必须声明 object 类型。"); }
         }
@@ -137,6 +145,8 @@ internal static class OpenAiProtocol
         if (o["parallel_tool_calls"] != null) o["parallel_tool_calls"]!.GetValue<bool>();
     }
 
+    // Validates and rewrites a request it owns in place; ResponsesToChat() hands over the
+    // Chat request it built, so images are not serialized and parsed a second time.
     public static JsonObject Chat(JsonObject req, ChatOpts o)
     {
         CheckFields(req, o.Fields, o.Provider); Arg(req["n"] == null || req["n"]!.GetValue<int>() == 1, $"{o.Provider} 每次仅支持一个回答。"); req.Remove("n");
@@ -150,14 +160,18 @@ internal static class OpenAiProtocol
             string role = Str(msg["role"]) ?? "";
             if (role == "tool") { Arg((pending?.Remove(Str(msg["tool_call_id"]) ?? "") ?? false) && msg["tool_calls"] == null && msg["reasoning_content"] == null, "tool_call_id 必须对应尚未回传的工具调用。"); msg["content"] = ExtractText(msg["content"], "text"); continue; }
             Arg((pending?.Count ?? 0) == 0, "请先回传上一轮全部工具结果。"); Arg(role is "user" or "assistant" or "system" or "developer", "不支持的消息角色。"); Arg(msg["tool_call_id"] == null, "仅 tool 消息可带 tool_call_id。");
+            // Only user messages may carry images; every other role stays text-only.
             string text = role == "user" ? "" : ExtractText(msg["content"], "text");
             if (msg["tool_calls"] is JsonArray calls) { Arg(role == "assistant" && calls.Count is >= 1 and <= 16, "历史工具调用格式无效。"); foreach (var c in calls) { Arg(c?["type"]?.ToString() == "function", "历史工具名称或 ID 无效。"); CheckToolCall(Str(c?["id"]) ?? "", Str(c?["function"]?["name"]) ?? "", c?["function"]?["arguments"], ref ids, ref pending); } msg["content"] = text.Length == 0 ? null : JsonValue.Create(text); }
             else { Arg(msg["tool_calls"] == null && msg["content"] != null, "消息缺少文本内容。"); msg["content"] = role == "user" ? GatewayImages.UserContent(msg["content"], o.Images, o.ModelId, o.Provider) : JsonValue.Create(text); }
+            // DeepAI: preserve caller reasoning_content only when non-empty; do not inject empty strings.
             if (role == "assistant") { string rc = msg["reasoning_content"]?.GetValue<string>() ?? ""; if (!o.DeepAi) msg["reasoning_content"] = rc; else if (rc.Length > 0) msg["reasoning_content"] = rc; else msg.Remove("reasoning_content"); }
             else Arg(msg["reasoning_content"] == null, "仅 assistant 消息可带 reasoning_content。");
             if (role == "developer") msg["role"] = "system";
         }
         Arg((pending?.Count ?? 0) == 0, "历史工具调用缺少执行结果。");
+        // The Buddy and DeepAI upstreams require a leading system role, including for a
+        // one-message connection test. Preserve every caller instruction as-is.
         if (msgs[0]?["role"]?.ToString() != "system") msgs.Insert(0, new JsonObject { ["role"] = "system", ["content"] = "You are a helpful assistant." });
         ValidateTools(req, true, out _); CheckRange(req, o.MaxOut, "max_tokens"); CheckRange(req, o.MaxOut, "max_completion_tokens");
         Arg(req["max_tokens"] == null || req["max_completion_tokens"] == null, "max_tokens 与 max_completion_tokens 请只指定一个。");
@@ -197,6 +211,7 @@ internal static class OpenAiProtocol
     {
         Arg(src["previous_response_id"] == null, $"{provider} 使用无存储模式，请回传完整 input，不使用 previous_response_id。");
         Arg(src["store"] == null || !src["store"]!.GetValue<bool>(), $"{provider} 不保存 Responses 会话，请使用 store: false。");
+        // Encrypted reasoning is not produced by the converted path, so asking for it is harmless; other extras still fail.
         Arg(src["include"] == null || src["include"] is JsonArray inc && inc.All(i => i?.ToString() == "reasoning.encrypted_content"), $"{provider} 不提供加密思考等额外 include 内容。");
         Arg(src["truncation"] == null || src["truncation"]?.ToString() == "disabled", $"{provider} 暂不支持自动截断历史。");
         Arg(src["text"] == null || src["text"] is JsonObject tx && tx.Count == 1 && tx["format"] is JsonObject f && f.Count == 1 && f["type"]?.ToString() == "text", "Responses 暂仅支持普通文本输出。");
@@ -218,11 +233,14 @@ internal static class OpenAiProtocol
         foreach (var node in turns)
         {
             var turn = node as JsonObject ?? throw new ArgumentException("Responses input 项无效。"); string? type = turn["type"]?.ToString();
+            // Replayed history may carry another provider's opaque reasoning; it cannot be
+            // decrypted here, so drop it and keep only the readable summary.
             if (type == "reasoning") { string pt = ExtractText(turn["summary"], "summary_text"); if (round == null) reasoning += pt; else round["reasoning_content"] = (round["reasoning_content"]?.GetValue<string>() ?? "") + pt; continue; }
             if (type == "function_call") { var a = Round(); ((a["tool_calls"] as JsonArray) ?? (JsonArray)(a["tool_calls"] = new JsonArray())!).Add(new JsonObject { ["id"] = turn["call_id"]?.DeepClone(), ["type"] = "function", ["function"] = new JsonObject { ["name"] = turn["name"]?.DeepClone(), ["arguments"] = turn["arguments"]?.DeepClone() } }); continue; }
             if (type == "function_call_output") { EndRound(); msgs.Add(new JsonObject { ["role"] = "tool", ["tool_call_id"] = turn["call_id"]?.DeepClone(), ["content"] = ExtractText(turn["output"], "input_text", "text") }); continue; }
             Arg(type is null or "message", "Responses input 包含暂不支持的项目类型。"); string role = Str(turn["role"]) ?? "";
             if (role == "assistant") { var a = Round(); a["content"] = (a["content"]?.GetValue<string>() ?? "") + ExtractText(turn["content"], "input_text", "output_text", "text"); }
+            // input_image becomes a Chat image_url part; Chat() then validates it once.
             else { EndRound(); msgs.Add(new JsonObject { ["role"] = role, ["content"] = role == "user" ? GatewayImages.ResponsesUserContent(turn["content"], o.Provider) : JsonValue.Create(ExtractText(turn["content"], "input_text", "output_text", "text")) }); }
         }
         EndRound();
@@ -306,6 +324,7 @@ internal sealed class OpenAiStreamResult(string provider, bool acceptBareReasoni
                         else if (r.ValueTextEquals("delta"u8))
                         {
                             if (!r.Read() || r.TokenType != JsonTokenType.StartObject) throw new JsonException(); sawDelta = true;
+                            // DeepAI / OpenRouter backends may emit reasoning in either reasoning_content or reasoning.
                             string rc = "", rb = ""; bool badBare = false;
                             while (r.Read() && r.TokenType != JsonTokenType.EndObject)
                             {

@@ -18,6 +18,7 @@ public sealed class GrokClient
 
     public Task EnsureAccessAsync(CancellationToken ct, bool force = false) => tokens.EnsureAsync(ct, force);
 
+    // 1.0.62 is the local CLI version verified at implementation time; metadata only, never auth.json.
     private static string ReadClientVersion()
     {
         try
@@ -53,6 +54,7 @@ public sealed class GrokClient
         throw new UpstreamException(401, "Grok 登录已失效，请重新登录。");
     }
 
+    // Reflect only bounded identifier fields; never log raw bodies, echoed prompts or credentials.
     private static async Task<string> ParameterErrorAsync(HttpResponseMessage resp, CancellationToken ct)
     {
         byte[] bytes; try { bytes = await ReadBytesAsync(resp, 16384, "", ct); } catch (UpstreamException) { return "上游错误响应过大，已省略详情。"; }
