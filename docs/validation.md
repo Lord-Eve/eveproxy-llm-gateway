@@ -1,5 +1,21 @@
 # 验证记录
 
+## v2.0.0 网关代码精简与热路径提速
+
+2026-12-22，Lord-Eve/eveproxy-llm-gateway#30 压缩合并为 `f8546ec`，main 的内容与该 PR 处理全部 13 条评审意见并补回规则注释后的最后提交 `d2f6e54` 完全相同；`d2f6e54` 通过 GitHub Actions（[CI 记录](https://github.com/Lord-Eve/eveproxy-llm-gateway/actions/runs/50969079353)）。
+
+本地（Windows 11 x64 + WSL Ubuntu Lean 4.36.0）与 GitHub Actions `windows-latest` / `ubuntu-latest` 通过的检查（全部使用模拟上游、隔离临时目录与虚构凭据）：
+
+- 330 项核心检查、37 项 Windows 原生检查、18 项真实引擎契约检查、323 项 WPF 界面检查、40 项更新与回滚检查、35 项发布流程场景，以及 `EveProxy.E2E` 端到端界面检查。
+- 127 项智谱清言检查（原 125，新增上游非法 UTF-8 替换为 `U+FFFD`、双账号满额账号每小时额度恢复定时唤醒排队请求）。
+- 71 项 Grok 检查（原 65，新增仅返回 `token_endpoint` 的 OAuth 发现文档刷新/换码、上游非法 UTF-8 替换为 `U+FFFD`、多行 `/v1/responses` SSE 透传、流式 chat 带非整数 `usage` 不报错）。
+- 434 项 Buddy 检查（原 429，新增 `requestTimeout == queueTimeout` 出队重置上游超时、`BuddyProduct with { Endpoint = ... }`、UTF-8 BOM 请求体、流式首次 flush 前出错保持 200 `text/event-stream` 且不带 `Retry-After`）。
+- 217 项 DeepAI Code 检查（原 210，新增 `DeepAiProduct with { Endpoint = ... }`、等长超时重置、UTF-8 BOM 请求体、`reasoning` 与 `reasoning_content` 三种键序组合、上游非法 UTF-8 替换为 `U+FFFD`）。
+- 形式化验证：Lean 4.36.0 检查全部 107 条定理（45 条对照 `extract_architecture.py` 提取的源码事实，`buddyEnvelopeUsesErrorDetail` 同步指向公共 `BuddyClient.OpenStreamAsync` 及其两处调用）；TLC 检查全部 18 个模型配置（`QingyanScheduler.tla` 同步为事件唤醒与额度恢复定时唤醒，新增不变式 `NoMissedWakeup` 与对照配置 `QingyanSchedulerQuotaWake.cfg` / `QingyanSchedulerNoQuotaWake.cfg`）。
+- 同机延迟基准（Windows 11 x64，.NET 10 Release，模拟上游）：清言排队唤醒 `107.7 ms → 0.78 ms`；Buddy 2000 帧 SSE `24.25 ms → 2.97 ms`；Grok 2000 帧 SSE `17.11 ms → 2.68 ms`；Buddy / DeepAI 2 MB 图片转发 `17.79 ms → 12.36 ms` / `23.22 ms → 15.85 ms`；小请求纯网关逻辑 `205.8 µs → 106.8 µs`。
+
+未验证：未用真实账号向上游发送对话，未实测 `SocketsHttpHandler` 在真实线上代理环境下的 HTTP/2 复用兼容性。
+
 ## v1.5.4 去掉回复事件流的总量上限
 
 2026-12-19，先提交修复与回归检查（`e084631`），再同步版本号、更新记录、发版说明并重新生成 `Extracted.lean`。
@@ -395,6 +411,6 @@ WPF 检查不加载真实账号设置；剪贴板占用通过注入模拟验证�
 
 ## v0.1.3 更新入口验证
 
-2026-10-19（America/Los_Angeles），更新相关验证在本机完成：27 项核心检查、14 项 WPF/剪贴板/版本/图标/更新入口检查通过。更新解析覆盖数字版本排序、预览版、草稿、缺少 Windows 包、异常响应与固定项目下载链接。
+2026-12-05 → 2026-10-19（America/Los_Angeles），更新相关验证在本机完成：27 项核心检查、14 项 WPF/剪贴板/版本/图标/更新入口检查通过。更新解析覆盖数字版本排序、预览版、草稿、缺少 Windows 包、异常响应与固定项目下载链接。
 
 新增检查器通过本机 GitHub CLI 登录状态实际读取私有仓库，成功识别当时最新版本 0.1.2。此检查只读取发布信息，不下载资产、不读取 DeepSeek 账号。本轮未重复原生和引擎的本机回归；对应发布工作流负责执行完整发布检查。

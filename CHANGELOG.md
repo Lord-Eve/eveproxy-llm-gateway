@@ -1,5 +1,13 @@
 # 更新记录
 
+## 2.0.0 — 2026-12-22
+
+- 重构并精简 `src/EveProxy.Gateway`：合并 `BuddyProtocol` 与 `DeepAiProtocol` 的重复逻辑至 `OpenAiProtocol`，抽取共享的令牌门控 `TokenGate<T>`、零拷贝 `SseDecoder`、同步热循环 `GatewaySse.ReadLoopAsync`、`SseBridge` 及本地 OAuth 回调模块，有效代码行压至原基线的 47.7%（并保留关键规则与协议约束注释），移除 4 个内部未使用的旧 DTO（`BuddyCall`、`BuddyReply`、`DeepAiCall`、`DeepAiReply`）。
+- 降低网关转发与排队延迟：流式解析改用 `Utf8JsonReader`、增量 SSE 写出改用预编码 UTF-8 前缀与安全 ASCII 零分配路径、按 16 KB 批次 Flush、预估容量序列化上游请求体、缓存 `/v1/models` 字节与上游 `Uri`、Grok 流式拼接改用 `StringBuilder`、`~/.grok/version.json` 按文件修改时间缓存、底层 `HttpClient` 切至 `SocketsHttpHandler`（保留禁止重定向与禁用 Cookie）。同机模拟上游基准下，清言排队唤醒 `107.7 ms → 0.78 ms`，2000 帧 SSE 提速 6.4×–8.2×，2 MB 图片转发提速约 1.4×。
+- 智谱清言排队等待由 100 ms 轮询改为事件唤醒加最早每小时额度恢复定时唤醒（保留同账号 1500 ms 间隔），同步更新 `verification/tla/QingyanScheduler.tla`（新增 `NoMissedWakeup` 及对照配置，TLC 模型检查扩至 18 个）。
+- 补齐 20 项评审回归测试，覆盖流式首次 flush 前出错保持 SSE 封装、等长排队/请求超时出队重置、UTF-8 BOM 请求体、DeepAI `reasoning` 与 `reasoning_content` 键序无关、上游非法 UTF-8 替换为 `U+FFFD`、Grok 刷新仅校验 `token_endpoint`、多行 `/v1/responses` SSE 透传与 `BuddyProduct`/`DeepAiProduct` 的 `with` 一致性。
+- 以上均通过模拟上游、端到端界面检查与形式化验证，没有用真实账号向上游发送对话。
+
 ## 1.5.4 — 2026-12-19
 
 - CodeBuddy / WorkBuddy 与 DeepAI Code（Chat 与 Responses）不再限制一次回复的原始事件流总量。此前累计超过 16 MiB 就返回 502“对话事件流过大”，而统计的是带外层包装的原始数据，模型长时间思考时，实际内容不多也会被掐断。

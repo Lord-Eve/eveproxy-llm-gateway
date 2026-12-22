@@ -7,7 +7,7 @@ public sealed record BuddyProduct(string Provider, string Name, string Endpoint,
     // The protocol versions are the official client versions these requests stand for. WorkBuddy's follows the newest
     // entry of the official international changelog (workbuddy.ai/docs/workbuddy/Changelog, read 2026-12-18); confirm against
     // a capture of the official client before a release, since the upstream answers 12403 to a UA it cannot parse.
-    public const string ClientVersion = "1.5.4", CodeBuddyProtocolVersion = "1.106.1", WorkBuddyProtocolVersion = "5.12.5";
+    public const string ClientVersion = "2.0.0", CodeBuddyProtocolVersion = "1.106.1", WorkBuddyProtocolVersion = "5.12.5";
     public string Host => new Uri(Endpoint).Host;
     public string ProtocolVersion => Provider == Providers.CodeBuddy ? CodeBuddyProtocolVersion : WorkBuddyProtocolVersion;
     public string AttributionName => Provider == Providers.CodeBuddy ? "CodeBuddy" : "WorkBuddy";
