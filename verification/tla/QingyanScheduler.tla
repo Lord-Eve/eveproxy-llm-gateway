@@ -1,12 +1,13 @@
 --------------------------- MODULE QingyanScheduler ---------------------------
 (***************************************************************************)
 (* Request scheduling and web-conversation reuse in the Qingyan gateway,   *)
-(* QingyanGateway.HandleAsync (src/EveProxy.Gateway).               *)
+(* QingyanGateway.HandleAsync (src/EveProxy.Gateway).                      *)
 (*                                                                         *)
 (* Requests run concurrently. One step of a request is the code between    *)
 (* two awaits; the gateway-wide `gate` makes each scheduling attempt       *)
-(* atomic. Time advances in ticks, and a waiting request polls at least    *)
-(* once per tick, as the 100 ms retry loop does.                           *)
+(* atomic. Queued requests sleep on `slotReleased.Task.WaitAsync(wait)`    *)
+(* and wake on account release, earliest hourly-quota recovery (when       *)
+(* FixQuotaWake = TRUE), or QueueTimeout.                                  *)
 (*                                                                         *)
 (* Reuse is on: a request whose history extends a kept reply takes that    *)
 (* kept conversation (removing it from `kept`) and must either send it,    *)
@@ -28,7 +29,8 @@ CONSTANTS
     Window,        \* quota window in ticks (one hour)
     KeptLimit,     \* kept conversations (32)
     MaxTime,       \* model-checking bound on time
-    FixLeak        \* TRUE: the fixed code
+    FixLeak,       \* TRUE: the fixed conversation-cleanup code
+    FixQuotaWake   \* TRUE: wake queued requests at earliest hourly-quota recovery
 
 None == "none"
 Fresh == "fresh"                          \* a turn whose conversation id is not known yet
@@ -43,7 +45,8 @@ VARIABLES
     attempt,   \* request -> 0 or 1 (a rejected continuation is retried once as a new conversation)
     slot,      \* request -> selected account, or None
     enq,       \* request -> tick when it started waiting
-    polled,    \* request -> polled during the current tick
+    woken,     \* request -> runnable to attempt scheduling (TRUE) or asleep on slotReleased/timer (FALSE)
+    wakeAt,    \* request -> tick when its WaitAsync timeout fires while asleep in queue
     dispatched,\* request -> tick when it got an account
     stored,    \* request -> its reply conversation was stored in `kept`
     pending,   \* requests waiting for an account
@@ -55,7 +58,7 @@ VARIABLES
     live,      \* conversations created with Keep = true and not deleted upstream
     owner      \* conversation -> account it was created on, or None
 
-vars == <<now, pc, resume, turn, attempt, slot, enq, polled, dispatched, stored, pending,
+vars == <<now, pc, resume, turn, attempt, slot, enq, woken, wakeAt, dispatched, stored, pending,
           holder, state, starts, kept, keptAt, live, owner>>
 
 TypeOK ==
@@ -65,6 +68,7 @@ TypeOK ==
     /\ turn \in [Requests -> Convs \cup {None, Fresh}]
     /\ attempt \in [Requests -> 0..1]
     /\ slot \in [Requests -> Slots \cup {None}]
+    /\ woken \in [Requests -> BOOLEAN]
     /\ pending \in 0..MaxPending
     /\ holder \in [Slots -> Requests \cup {None}]
     /\ state \in [Slots -> 0..3]
@@ -80,7 +84,8 @@ Init ==
     /\ attempt = [r \in Requests |-> 0]
     /\ slot = [r \in Requests |-> None]
     /\ enq = [r \in Requests |-> 0]
-    /\ polled = [r \in Requests |-> FALSE]
+    /\ woken = [r \in Requests |-> FALSE]
+    /\ wakeAt = [r \in Requests |-> 0]
     /\ dispatched = [r \in Requests |-> 0]
     /\ stored = [r \in Requests |-> FALSE]
     /\ pending = 0
@@ -92,10 +97,15 @@ Init ==
     /\ live = {}
     /\ owner = [c \in Convs |-> None]
 
+MinOf(S) == CHOOSE x \in S : \A y \in S : x <= y
+
 RecentStarts(s) == Cardinality({i \in DOMAIN starts[s] : starts[s][i] + Window > now})
 
 \* Usable(slot) in the code: authorization not rejected and below the hourly quota.
 Usable(s) == state[s] # 3 /\ RecentStarts(s) < Quota
+
+QuotaFreeAt(s) ==
+    MinOf({starts[s][i] + Window : i \in {i \in DOMAIN starts[s] : starts[s][i] + Window > now}})
 
 KeptConvs == {kept[k] : k \in {k \in Keys : kept[k] # None}}
 
@@ -114,13 +124,14 @@ Arrive(r) ==
             THEN /\ pc' = [pc EXCEPT ![r] = "rejected"]
                  /\ kept' = kept1
                  /\ live' = live \ {c}
-                 /\ UNCHANGED <<resume, pending, enq, polled>>
+                 /\ UNCHANGED <<resume, pending, enq, woken, wakeAt>>
             ELSE /\ pc' = [pc EXCEPT ![r] = "queue"]
                  /\ kept' = kept1
                  /\ resume' = [resume EXCEPT ![r] = c]
                  /\ pending' = pending + 1
                  /\ enq' = [enq EXCEPT ![r] = now]
-                 /\ polled' = [polled EXCEPT ![r] = FALSE]
+                 /\ woken' = [woken EXCEPT ![r] = TRUE]
+                 /\ wakeAt' = [wakeAt EXCEPT ![r] = 0]
                  /\ UNCHANGED live
     /\ UNCHANGED <<now, turn, attempt, slot, dispatched, stored, holder, state, starts, keptAt, owner>>
 
@@ -129,10 +140,12 @@ Arrive(r) ==
 (* conversation waits for its own account; if that account became unusable *)
 (* the conversation is deleted and any account may be used. Without a      *)
 (* usable account the request fails at once; after QueueTimeout it gives   *)
-(* up (503) instead of answering a conversation that has moved on.         *)
+(* up (503). Otherwise it sleeps on slotReleased until the next release,   *)
+(* the earliest hourly-quota recovery (when FixQuotaWake = TRUE), or       *)
+(* QueueTimeout.                                                           *)
 (***************************************************************************)
 Poll(r) ==
-    /\ pc[r] = "queue"
+    /\ pc[r] = "queue" /\ woken[r]
     /\ LET c0 == resume[r]
            drop == c0 # None /\ ~Usable(owner[c0])
            c == IF drop THEN None ELSE c0
@@ -141,6 +154,10 @@ Poll(r) ==
                          THEN IF holder[owner[c]] = None THEN {owner[c]} ELSE {}
                          ELSE {s \in Slots : Usable(s) /\ holder[s] = None}
            available == c # None \/ \E s \in Slots : Usable(s)
+           quotaWakes == IF FixQuotaWake /\ c = None
+                         THEN {QuotaFreeAt(s) : s \in {s \in Slots : state[s] # 3 /\ RecentStarts(s) >= Quota}}
+                         ELSE {}
+           nextWake == MinOf(quotaWakes \cup {enq[r] + QueueTimeout + 1})
        IN  IF candidates # {}
            THEN \E s \in candidates :
                 /\ holder' = [holder EXCEPT ![s] = r]
@@ -151,20 +168,26 @@ Poll(r) ==
                 /\ pc' = [pc EXCEPT ![r] = "spacing"]
                 /\ resume' = [resume EXCEPT ![r] = c]
                 /\ live' = live1
-                /\ UNCHANGED polled
+                /\ woken' = [woken EXCEPT ![r] = FALSE]
+                /\ wakeAt' = [wakeAt EXCEPT ![r] = 0]
            ELSE IF ~available
            THEN /\ pc' = [pc EXCEPT ![r] = "rejected"]
                 /\ pending' = pending - 1
                 /\ resume' = [resume EXCEPT ![r] = c]
                 /\ live' = live1
-                /\ UNCHANGED <<holder, slot, starts, dispatched, polled>>
+                /\ woken' = [woken EXCEPT ![r] = FALSE]
+                /\ wakeAt' = [wakeAt EXCEPT ![r] = 0]
+                /\ UNCHANGED <<holder, slot, starts, dispatched>>
            ELSE IF now - enq[r] > QueueTimeout
            THEN /\ pc' = [pc EXCEPT ![r] = "rejected"]
                 /\ pending' = pending - 1
                 /\ resume' = [resume EXCEPT ![r] = None]
                 /\ live' = live1 \ {c}
-                /\ UNCHANGED <<holder, slot, starts, dispatched, polled>>
-           ELSE /\ polled' = [polled EXCEPT ![r] = TRUE]
+                /\ woken' = [woken EXCEPT ![r] = FALSE]
+                /\ wakeAt' = [wakeAt EXCEPT ![r] = 0]
+                /\ UNCHANGED <<holder, slot, starts, dispatched>>
+           ELSE /\ woken' = [woken EXCEPT ![r] = FALSE]
+                /\ wakeAt' = [wakeAt EXCEPT ![r] = nextWake]
                 /\ resume' = [resume EXCEPT ![r] = c]
                 /\ live' = live1
                 /\ UNCHANGED <<pc, pending, holder, slot, starts, dispatched>>
@@ -177,7 +200,7 @@ StartTurn(r) ==
     /\ pc' = [pc EXCEPT ![r] = "sending"]
     /\ state' = [state EXCEPT ![slot[r]] = 1]
     /\ turn' = [turn EXCEPT ![r] = IF resume[r] # None THEN resume[r] ELSE Fresh]
-    /\ UNCHANGED <<now, resume, attempt, slot, enq, polled, dispatched, stored, pending, holder,
+    /\ UNCHANGED <<now, resume, attempt, slot, enq, woken, wakeAt, dispatched, stored, pending, holder,
                    starts, kept, keptAt, live, owner>>
 
 \* The first upstream frame names the new conversation.
@@ -188,7 +211,7 @@ NewConversation(r) ==
         /\ turn' = [turn EXCEPT ![r] = c]
         /\ live' = live \cup {c}
         /\ owner' = [owner EXCEPT ![c] = slot[r]]
-    /\ UNCHANGED <<now, pc, resume, attempt, slot, enq, polled, dispatched, stored, pending, holder,
+    /\ UNCHANGED <<now, pc, resume, attempt, slot, enq, woken, wakeAt, dispatched, stored, pending, holder,
                    state, starts, kept, keptAt>>
 
 \* The upstream rejects the continuation before any data: the kept conversation is deleted and the
@@ -198,10 +221,13 @@ RejectContinuation(r) ==
     /\ live' = live \ {resume[r]}
     /\ attempt' = [attempt EXCEPT ![r] = 1]
     /\ turn' = [turn EXCEPT ![r] = Fresh]
-    /\ UNCHANGED <<now, pc, resume, slot, enq, polled, dispatched, stored, pending, holder, state,
+    /\ UNCHANGED <<now, pc, resume, slot, enq, woken, wakeAt, dispatched, stored, pending, holder, state,
                    starts, kept, keptAt, owner>>
 
-Release(r) == holder' = [holder EXCEPT ![slot[r]] = None]
+\* Release the account's gate and signal `slotReleased`, waking all queued requests.
+Release(r) ==
+    /\ holder' = [holder EXCEPT ![slot[r]] = None]
+    /\ woken' = [q \in Requests |-> IF pc[q] = "queue" THEN TRUE ELSE woken[q]]
 
 \* A complete reply: its conversation is kept under the reply's history key, evicting the oldest
 \* other entry beyond KeptLimit. The fixed code deletes a different conversation already kept under
@@ -225,7 +251,7 @@ Succeed(r) ==
     /\ pc' = [pc EXCEPT ![r] = "done"]
     /\ state' = [state EXCEPT ![slot[r]] = 0]
     /\ Release(r)
-    /\ UNCHANGED <<now, resume, turn, attempt, slot, enq, polled, dispatched, pending, starts, owner>>
+    /\ UNCHANGED <<now, resume, turn, attempt, slot, enq, wakeAt, dispatched, pending, starts, owner>>
 
 \* What the catch block deletes: the current turn's conversation if it was not stored, and in the
 \* fixed code a taken kept conversation for which no turn was ever started.
@@ -241,7 +267,7 @@ Fail(r) ==
     /\ live' = live \ Cleanup(r)
     /\ pc' = [pc EXCEPT ![r] = "failed"]
     /\ Release(r)
-    /\ UNCHANGED <<now, resume, turn, attempt, slot, enq, polled, dispatched, stored, pending, starts,
+    /\ UNCHANGED <<now, resume, turn, attempt, slot, enq, wakeAt, dispatched, stored, pending, starts,
                    kept, keptAt, owner>>
 
 \* The client disconnects (or its 3-minute request timeout fires) at any await.
@@ -251,18 +277,23 @@ Abort(r) ==
     /\ pending' = IF pc[r] = "queue" THEN pending - 1 ELSE pending
     /\ holder' = IF pc[r] \in Selected THEN [holder EXCEPT ![slot[r]] = None] ELSE holder
     /\ state' = IF pc[r] \in Selected THEN [state EXCEPT ![slot[r]] = 0] ELSE state
+    /\ woken' = IF pc[r] \in Selected
+                THEN [q \in Requests |-> IF pc[q] = "queue" THEN TRUE ELSE woken[q]]
+                ELSE [woken EXCEPT ![r] = FALSE]
+    /\ wakeAt' = IF pc[r] = "queue" THEN [wakeAt EXCEPT ![r] = 0] ELSE wakeAt
     /\ pc' = [pc EXCEPT ![r] = "aborted"]
-    /\ UNCHANGED <<now, resume, turn, attempt, slot, enq, polled, dispatched, stored, starts, kept,
+    /\ UNCHANGED <<now, resume, turn, attempt, slot, enq, dispatched, stored, starts, kept,
                    keptAt, owner>>
 
-\* Time passes only after every waiting request has polled in the current tick.
+\* Time passes only when every waiting request is asleep on WaitAsync; advancing the clock wakes
+\* those whose timeout (earliest quota recovery or QueueTimeout) has reached now'.
 Tick ==
     /\ now < MaxTime
-    /\ \A r \in Requests : pc[r] = "queue" => polled[r]
+    /\ \A r \in Requests : pc[r] = "queue" => ~woken[r]
     /\ now' = now + 1
-    /\ polled' = [r \in Requests |-> FALSE]
-    /\ UNCHANGED <<pc, resume, turn, attempt, slot, enq, dispatched, stored, pending, holder, state,
-                   starts, kept, keptAt, live, owner>>
+    /\ woken' = [r \in Requests |-> IF pc[r] = "queue" /\ wakeAt[r] <= now + 1 THEN TRUE ELSE FALSE]
+    /\ UNCHANGED <<pc, resume, turn, attempt, slot, enq, wakeAt, dispatched, stored, pending, holder,
+                   state, starts, kept, keptAt, live, owner>>
 
 Next ==
     \/ Tick
@@ -292,9 +323,19 @@ QuotaRespected ==
         Cardinality({i \in DOMAIN starts[s] : starts[s][i] <= t /\ starts[s][i] + Window > t}) <= Quota
 
 \* No stale replies (v0.6.7): a request is sent only if it waited at most QueueTimeout,
-\* plus the one polling interval in which an account may become free.
+\* plus one tick granularity when waking at QueueTimeout.
 NoStaleDispatch ==
     \A r \in Requests : slot[r] # None => dispatched[r] - enq[r] <= QueueTimeout + 1
+
+\* No missed wakeup: a sleeping queued request is never left asleep while an eligible account is
+\* free and usable (e.g. after another account's hourly quota window recovers).
+NoMissedWakeup ==
+    \A r \in Requests : (pc[r] = "queue" /\ ~woken[r]) =>
+        LET c == IF resume[r] # None /\ ~Usable(owner[resume[r]]) THEN None ELSE resume[r]
+            cands == IF c # None
+                     THEN IF holder[owner[c]] = None THEN {owner[c]} ELSE {}
+                     ELSE {s \in Slots : Usable(s) /\ holder[s] = None}
+        IN  cands = {}
 
 \* A continued conversation is only sent on the account that owns it.
 ContinuationOnOwner ==

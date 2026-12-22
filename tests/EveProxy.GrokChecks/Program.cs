@@ -282,12 +282,61 @@ await using (var canceledGateway = new GrokGateway(cancelSettings, handler: wait
     try { var probe = new TcpListener(IPAddress.Loopback, failSettings.Port); probe.Start(); probe.Stop(); portFreed = true; } catch (SocketException) { }
     Check(failedStart && portFreed, "A failed GrokGateway.StartAsync must release its bound loopback port.");
 }
+// PR #30 review regressions: token-only discovery, invalid UTF-8 SSE, multi-line native SSE, streaming chat non-integer usage.
+{
+    var tokenOnly = new FakeGrok { TokenOnlyDiscovery = true };
+    using (var tokenHttp = new HttpClient(tokenOnly))
+    {
+        var tokenOauth = new GrokOAuth(tokenHttp);
+        var refreshed = await tokenOauth.RefreshAsync("fixture-grok-refresh-original", default);
+        Check(refreshed.AccessToken == "fixture-grok-access-rotated" && tokenOnly.Refreshes == 1,
+            "RefreshAsync must only require a trusted token_endpoint, not authorization_endpoint.");
+        await Reject(() => tokenOauth.AuthorizeAsync(default), 502, "AuthorizeAsync must still reject missing/untrusted authorization_endpoint.");
+    }
+    var edgeSettings = FixtureSettings();
+    var edgeHandler = new FakeGrok { Mode = "invalid-utf8" };
+    await using var edgeGateway = new GrokGateway(edgeSettings, handler: edgeHandler);
+    await edgeGateway.StartAsync();
+    using var edgeApi = new HttpClient(new HttpClientHandler { UseProxy = false }) { BaseAddress = new Uri(edgeSettings.BaseUrl + "/") };
+    edgeApi.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", edgeSettings.ApiKey);
+    using (var badUtf8 = await edgeApi.PostAsync("chat/completions", new StringContent(ChatRequest(stream: true).ToJsonString(), Encoding.UTF8, "application/json")))
+    {
+        string body = await badUtf8.Content.ReadAsStringAsync();
+        Check(badUtf8.IsSuccessStatusCode && (body.Contains('\uFFFD') || body.Contains("\\uFFFD", StringComparison.OrdinalIgnoreCase)) && body.EndsWith("data: [DONE]\n\n", StringComparison.Ordinal),
+            $"Invalid UTF-8 bytes in Grok SSE must be replaced with U+FFFD instead of returning 400 (status={(int)badUtf8.StatusCode}).");
+    }
+    edgeHandler.Mode = "multiline-sse";
+    using (var ml = await edgeApi.PostAsync("responses", new StringContent("""{"model":"grok-build","input":"hi","stream":true}""", Encoding.UTF8, "application/json")))
+    {
+        string body = await ml.Content.ReadAsStringAsync();
+        string[] nonEmpty = body.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Check(ml.IsSuccessStatusCode && nonEmpty.Length >= 3 && nonEmpty.All(l => l.StartsWith("data: ", StringComparison.Ordinal)),
+            "Multi-line /v1/responses passthrough SSE must prefix every line with 'data: '.");
+        string[] events = body.Split("\n\n", StringSplitOptions.RemoveEmptyEntries);
+        bool sawDelta = false;
+        foreach (string ev in events)
+        {
+            string joined = string.Join('\n', ev.Split('\n').Select(l => l[6..]));
+            using var doc = JsonDocument.Parse(joined);
+            if (doc.RootElement.GetProperty("type").GetString() == "response.output_text.delta" && doc.RootElement.GetProperty("delta").GetString() == "多行")
+                sawDelta = true;
+        }
+        Check(sawDelta, "Re-joined multi-line /v1/responses SSE frames must parse as valid JSON.");
+    }
+    edgeHandler.Mode = "string-usage";
+    using (var strUsage = await edgeApi.PostAsync("chat/completions", new StringContent(ChatRequest(stream: true).ToJsonString(), Encoding.UTF8, "application/json")))
+    {
+        string body = await strUsage.Content.ReadAsStringAsync();
+        Check(strUsage.IsSuccessStatusCode && body.EndsWith("data: [DONE]\n\n", StringComparison.Ordinal),
+            $"Streaming Grok chat must not parse unused usage fields and fail on non-integer usage (status={(int)strUsage.StatusCode}).");
+    }
+}
 Console.WriteLine($"PASS: {checks} Grok OAuth, protocol and mock Exa loop checks (no real login or model calls)");
 
 sealed class FakeGrok : HttpMessageHandler
 {
     public string Mode = "calls", ExpectedChallenge = "", LastBody = "";
-    public bool EvilDiscovery, VerifierMatched, RefreshRateLimited;
+    public bool EvilDiscovery, TokenOnlyDiscovery, VerifierMatched, RefreshRateLimited;
     public int CodeExchanges, Refreshes, Requests;
     private bool returnedUnauthorized;
     public Dictionary<string, string> LastHeaders = new();
@@ -300,7 +349,7 @@ sealed class FakeGrok : HttpMessageHandler
     {
         string host = request.RequestUri!.Host, path = request.RequestUri.AbsolutePath;
         if (host is not ("auth.x.ai" or "cli-chat-proxy.grok.com") || request.RequestUri.Scheme != "https") throw new Exception("Unexpected credential destination.");
-        if (path.Contains("openid-configuration")) return Json(JsonSerializer.Serialize(new { authorization_endpoint = EvilDiscovery ? "http://evil.example/authorize" : "https://auth.x.ai/oauth2/authorize", token_endpoint = "https://auth.x.ai/oauth2/token" }));
+        if (path.Contains("openid-configuration")) return Json(TokenOnlyDiscovery ? JsonSerializer.Serialize(new { token_endpoint = "https://auth.x.ai/oauth2/token" }) : JsonSerializer.Serialize(new { authorization_endpoint = EvilDiscovery ? "http://evil.example/authorize" : "https://auth.x.ai/oauth2/authorize", token_endpoint = "https://auth.x.ai/oauth2/token" }));
         if (path == "/oauth2/token")
         {
             string body = await request.Content!.ReadAsStringAsync(cancellation);
@@ -326,9 +375,21 @@ sealed class FakeGrok : HttpMessageHandler
         LastBody = await request.Content!.ReadAsStringAsync(cancellation);
         var parsed = JsonNode.Parse(LastBody)!;
         if (parsed["stream"]?.GetValue<bool>() != true || parsed["store"]?.GetValue<bool>() != false) throw new Exception("Expected streamed, non-storing native requests.");
-        bool finalText = Mode == "text" || parsed["input"]!.AsArray().Any(t => t?["type"]?.ToString() == "function_call_output");
+        bool finalText = Mode is "text" or "invalid-utf8" or "multiline-sse" or "string-usage" || parsed["input"]!.AsArray().Any(t => t?["type"]?.ToString() == "function_call_output");
         var completed = finalText ? TextResponse() : CallResponse();
         if (Mode == "bad-snapshot") completed["output"] = new JsonArray("invalid item");
+        if (Mode == "string-usage") completed["usage"] = new JsonObject { ["input_tokens"] = "1", ["output_tokens"] = "2", ["total_tokens"] = "3" };
+        if (Mode == "invalid-utf8")
+        {
+            completed["output"]![0]!["content"]![0]!["text"] = "根据模拟 \uFFFD\uFFFD";
+            byte[] raw = [.. Encoding.UTF8.GetBytes("data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_fixture\"}}\n\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"根据模拟 "), 0xFF, 0xFE, .. Encoding.UTF8.GetBytes("\"}\n\ndata: " + new JsonObject { ["type"] = "response.completed", ["response"] = completed }.ToJsonString() + "\n\n")];
+            return new(HttpStatusCode.OK) { Content = new StreamContent(new Fragmented(raw)) { Headers = { ContentType = new MediaTypeHeaderValue("text/event-stream") } } };
+        }
+        if (Mode == "multiline-sse")
+        {
+            string mlOut = "data: {\"type\":\"response.output_text.delta\",\r\ndata: \"delta\":\"多行\"}\r\n\r\ndata: " + new JsonObject { ["type"] = "response.completed", ["response"] = completed }.ToJsonString() + "\r\n\r\n";
+            return new(HttpStatusCode.OK) { Content = new StreamContent(new Fragmented(Encoding.UTF8.GetBytes(mlOut))) { Headers = { ContentType = new MediaTypeHeaderValue("text/event-stream") } } };
+        }
         string Frame(JsonObject frame) => "data: " + frame.ToJsonString() + "\r\n\r\n";
         string output = Frame(new JsonObject { ["type"] = "response.created", ["response"] = new JsonObject { ["id"] = "resp_fixture" } });
         if (finalText) output += Frame(new JsonObject { ["type"] = "response.output_text.delta", ["delta"] = "根据模拟 " });

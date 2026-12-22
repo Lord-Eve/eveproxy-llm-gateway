@@ -333,6 +333,47 @@ foreach (var (mode, code) in new[] { ("bad-gateway", 502), ("service-unavailable
         && savedOld == "fixture-refresh-only-0123456789" && savedNext == "fixture-rotated-refresh-0123456789",
         $"QingyanClient must keep retrying unsaved rotation with the original persisted token before touching upstream (first={firstStatus}, second={secondStatus}, saves={saveCalls}, refreshesAfter2={refreshesAfterFailedRetry}, old={savedOld}).");
 }
+// PR #30 review regressions: invalid UTF-8 SSE replacement and quota-recovery wakeup for queued multi-account requests.
+{
+    var utf8Upstream = new FakeUpstream { Mode = "invalid-utf8" };
+    var (utf8Gateway, utf8Client) = await Open(SettingsFor(), utf8Upstream);
+    await using (utf8Gateway) using (utf8Client)
+    {
+        using var resp = await Post(utf8Client, requestBody);
+        using var body = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+        string content = body.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString() ?? "";
+        Check(resp.IsSuccessStatusCode && content.StartsWith("你好", StringComparison.Ordinal) && content.Contains('\uFFFD'),
+            $"Invalid UTF-8 bytes in Qingyan SSE must be replaced with U+FFFD instead of failing with 400 (status={(int)resp.StatusCode}).");
+    }
+
+    var quotaWakeSettings = SettingsFor(quota: 2);
+    quotaWakeSettings.Accounts.Add(new Account { Name = "第二个模拟账号", Provider = Providers.Qingyan, RefreshToken = "fixture-refresh-only-0123456789-second" });
+    var quotaWakeUpstream = new FakeUpstream { Mode = "block-first" };
+    QingyanGateway.QueueTimeout = TimeSpan.FromSeconds(10);
+    try
+    {
+        var (qwGateway, qwClient) = await Open(quotaWakeSettings, quotaWakeUpstream);
+        await using (qwGateway) using (qwClient)
+        {
+            var slotsField = typeof(QingyanGateway).GetField("slots", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            var slotList = (System.Collections.IList)slotsField.GetValue(qwGateway)!;
+            var reqQueue = (Queue<DateTimeOffset>)slotList[0]!.GetType().GetProperty("Requests")!.GetValue(slotList[0])!;
+            // Cap slot 0 right now, with its oldest request expiring in ~250ms.
+            reqQueue.Enqueue(DateTimeOffset.UtcNow.AddHours(-1).AddMilliseconds(250));
+            reqQueue.Enqueue(DateTimeOffset.UtcNow);
+            var blocked = Post(qwClient, requestBody);
+            await quotaWakeUpstream.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var watch = Stopwatch.StartNew();
+            using var wokenResp = await Post(qwClient, requestBody);
+            watch.Stop();
+            Check(wokenResp.IsSuccessStatusCode && watch.Elapsed < TimeSpan.FromSeconds(4) && quotaWakeUpstream.Chats == 2,
+                $"Queued Qingyan request must wake when a capped account's hourly quota recovers (status={(int)wokenResp.StatusCode}, elapsed={watch.ElapsedMilliseconds}ms, chats={quotaWakeUpstream.Chats}).");
+            await qwGateway.DisposeAsync();
+            try { using var ignored = await blocked; } catch (HttpRequestException) { }
+        }
+    }
+    finally { QingyanGateway.QueueTimeout = TimeSpan.FromSeconds(60); }
+}
 await ToolBridgeChecks.RunAsync(Check);
 Console.WriteLine($"PASS: {checks} Qingyan gateway and mock upstream checks (no real accounts)");
 
@@ -363,10 +404,10 @@ sealed class FakeUpstream : HttpMessageHandler
             lock (DeletedIds) DeletedIds.Add(body.RootElement.GetProperty("conversation_id").GetString() ?? "");
             Interlocked.Increment(ref Deletes); return Json("{\"code\":0}");
         }
-        Interlocked.Increment(ref Chats); Entered.TrySetResult();
+        int chatNumber = Interlocked.Increment(ref Chats); Entered.TrySetResult();
         LastConversation = body.RootElement.GetProperty("conversation_id").GetString()!;
         if (Mode == "reject-continue" && LastConversation.Length > 0) return Json("""{"status":10001,"message":"conversation not found"}""");
-        if (Mode == "wait") await Task.Delay(Timeout.InfiniteTimeSpan, cancellation);
+        if (Mode == "wait" || Mode == "block-first" && chatNumber == 1) await Task.Delay(Timeout.InfiniteTimeSpan, cancellation);
         if (Mode == "slow")
         {
             int now = Interlocked.Increment(ref Active);
@@ -385,6 +426,11 @@ sealed class FakeUpstream : HttpMessageHandler
         LastPrompt = content[0].GetProperty("text").GetString()!;
         string convId = SequentialConversations ? $"fixture-conversation-{Chats}" : "fixture-conversation";
         string Frame(string text, string state) => "data: " + JsonSerializer.Serialize(new { conversation_id = convId, status = state, parts = new object[] { new { content = new[] { new { type = "text", text = LastPrompt } } }, new { content = new[] { new { type = "text", text } } }, new { content = new[] { new { type = "text", text } } }, new { content = new[] { new { type = "think", think = "模拟思考" } } } } }, new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }) + "\r\n\r\n";
+        if (Mode == "invalid-utf8")
+        {
+            byte[] raw = [.. Encoding.UTF8.GetBytes("data: {\"conversation_id\":\"fixture-conversation\",\"status\":\"finish\",\"parts\":[{\"content\":[{\"type\":\"text\",\"text\":\"你好"), 0xFF, 0xFE, .. Encoding.UTF8.GetBytes("\"}]}]}\n\n")];
+            return new(HttpStatusCode.OK) { Content = new StreamContent(new FragmentedStream(raw)) { Headers = { ContentType = new MediaTypeHeaderValue("text/event-stream") } } };
+        }
         string sse = Mode == "bad-json" ? "data: {bad\n\n" : Frame("你好", "processing") + (Mode == "truncated" ? "" : Frame("你", "processing") + Frame("你好，世界🐳！", "finish"));
         // Emit literal UTF-8 and split even within multi-byte scalars.
         return new(HttpStatusCode.OK) { Content = new StreamContent(new FragmentedStream(Encoding.UTF8.GetBytes(sse))) { Headers = { ContentType = new MediaTypeHeaderValue("text/event-stream") } } };
